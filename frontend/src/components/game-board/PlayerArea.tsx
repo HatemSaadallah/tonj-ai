@@ -4,7 +4,6 @@ import { Card } from '../Card';
 import { moveDrawFromHand } from '../../moves';
 import { playCardDraw } from '../../sounds';
 import type { DropZone } from './types';
-import { cardEq } from './moveHelpers';
 
 interface PlayerAreaProps {
   state: GameState;
@@ -87,8 +86,8 @@ export function PlayerArea({
         <div className="game-player-pile">
           <div className="game-pile-label">Reserve ({player?.reserve?.length ?? 0})</div>
           <div
-            className={`game-pile game-reserve ${zoneClass(`opponentReserve:${oppIndex}`)}`}
-            {...dropProps(`opponentReserve:${oppIndex}`, handleDragOver, handleDrop)}
+            className={`game-pile game-reserve ${zoneClass(`opponentReserve:${playerIdx}`)}`}
+            {...dropProps(`opponentReserve:${playerIdx}`, handleDragOver, handleDrop)}
           >
             {reserveTop ? (
               isActiveTurn
