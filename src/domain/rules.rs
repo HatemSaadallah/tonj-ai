@@ -1,4 +1,6 @@
-//! Tonj (Russian Bank / Crapette) - rules per Jawaker and Pagat.com
+//! Tonj (Russian Bank / Crapette) - two-player card game, two decks, 104 cards.
+//! Rules: houses (descending, alternating colors), foundations (A→K by suit),
+//! reserve (13, top visible), hand, waste. Tonj = opponent interrupt.
 
 use rand::seq::SliceRandom;
 use rand::thread_rng;
@@ -328,10 +330,7 @@ impl GameState {
             return false;
         }
         if let Some(&reserve_top) = me.reserve.last() {
-            let reserve_playable = self.legal_moves_inner(player, false).iter().any(|m| {
-                matches!(m, Move::Play { card, .. } | Move::TonjInterrupt { card, .. } if *card == reserve_top)
-            });
-            if reserve_playable {
+            if self.card_has_any_play(reserve_top, player) {
                 return false; // must try reserve first
             }
         }
@@ -342,6 +341,16 @@ impl GameState {
             return false;
         }
         true
+    }
+
+    fn card_has_any_play(&self, card: Card, player: usize) -> bool {
+        for i in 0..8 {
+            if self.can_play_to_foundation(card, i) || self.can_play_to_house(card, i) {
+                return true;
+            }
+        }
+        let opp = 1 - player;
+        self.can_load_opponent_reserve(card, opp) || self.can_load_opponent_waste(card, opp)
     }
 
     fn must_discard(&self, player: usize) -> bool {

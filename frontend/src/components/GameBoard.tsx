@@ -159,39 +159,61 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
           </div>
         </div>
 
-        {/* Center: 8 houses + 8 foundations */}
+        {/* Center: foundations (4 left + 4 right), houses 2x4 in middle */}
         <div className="game-center">
-          <div className="game-houses-row game-houses-8">
-            {state.houses?.slice(0, 8).map((house, i) => (
-              <div
-                key={i}
-                className={`game-pile game-house ${selectedCard ? 'game-pile-droppable' : ''}`}
-                onClick={() => handleHouseClick(i)}
-              >
-                {house?.length ? (
-                  <Card card={house[house.length - 1]} compact />
-                ) : (
-                  <div className="game-pile-empty" />
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="game-foundations game-foundations-8">
-            {state.foundations?.slice(0, 8).map((f, i) => (
-              <div
-                key={i}
-                className={`game-pile game-foundation ${selectedCard ? 'game-pile-droppable' : ''}`}
-                onClick={() => handleFoundationClick(i)}
-              >
-                {f?.cards?.length ? (
-                  <Card card={f.cards[f.cards.length - 1]} compact />
-                ) : (
-                  <div className="game-pile-empty game-foundation-empty">
-                    <span>A</span>
-                  </div>
-                )}
-              </div>
-            ))}
+          <div className="game-center-layout">
+            {/* Left: foundations 0–3 stacked vertically */}
+            <div className="game-foundations-col">
+              {state.foundations?.slice(0, 4).map((f, i) => (
+                <div
+                  key={`f-${i}`}
+                  className={`game-pile game-foundation ${selectedCard ? 'game-pile-droppable' : ''}`}
+                  onClick={() => handleFoundationClick(i)}
+                >
+                  {f?.cards?.length ? (
+                    <Card card={f.cards[f.cards.length - 1]} compact />
+                  ) : (
+                    <div className="game-pile-empty game-foundation-empty">
+                      <span>A</span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+            {/* Center: 2x4 houses grid */}
+            <div className="game-center-2x4">
+              {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                <div
+                  key={`h-${i}`}
+                  className={`game-pile game-house ${selectedCard ? 'game-pile-droppable' : ''}`}
+                  onClick={() => handleHouseClick(i)}
+                >
+                  {state.houses?.[i]?.length ? (
+                    <Card card={state.houses[i][state.houses[i].length - 1]} compact />
+                  ) : (
+                    <div className="game-pile-empty" />
+                  )}
+                </div>
+              ))}
+            </div>
+            {/* Right: foundations 4–7 stacked vertically */}
+            <div className="game-foundations-col">
+              {state.foundations?.slice(4, 8).map((f, i) => (
+                <div
+                  key={`f-${i + 4}`}
+                  className={`game-pile game-foundation ${selectedCard ? 'game-pile-droppable' : ''}`}
+                  onClick={() => handleFoundationClick(i + 4)}
+                >
+                  {f?.cards?.length ? (
+                    <Card card={f.cards[f.cards.length - 1]} compact />
+                  ) : (
+                    <div className="game-pile-empty game-foundation-empty">
+                      <span>A</span>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 
