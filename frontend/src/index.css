@@ -276,13 +276,13 @@ select, input { color: #f8fafc; background: #0f172a; }
 .text-red-600 { color: #dc2626; }
 .text-slate-800 { color: #1e293b; }
 
-/* Foundation stack */
-.foundation-stack {
+/* House stack */
+.house-stack {
   position: relative;
   width: 48px;
   height: 66px;
 }
-.foundation-count {
+.house-count {
   position: absolute;
   top: -6px;
   right: -6px;
@@ -300,37 +300,33 @@ select, input { color: #f8fafc; background: #0f172a; }
   border: 1.5px solid rgba(255,255,255,0.3);
   pointer-events: none;
 }
-.foundation-cards {
+.house-cards {
   position: relative;
   width: 48px;
   height: 66px;
 }
-.foundation-card-wrapper {
+.house-card-wrapper {
   position: absolute;
   top: 0;
   left: 0;
-  transition: transform 0.25s ease, z-index 0s;
+  transition: transform 0.25s ease;
   z-index: var(--card-index);
-}
-/* Only show the top card normally; hide the rest underneath with a tiny offset */
-.foundation-card-wrapper:not(:last-child) {
-  transform: translateY(0);
-}
-.foundation-card-wrapper:not(:last-child) .game-card {
-  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
 }
 
-/* On hover: fan out upward so all cards are visible */
-.foundation-stack:hover .foundation-card-wrapper {
-  transform: translateY(calc(var(--card-index) * -18px));
-  z-index: var(--card-index);
+/* On hover: fan out to the side so all cards are visible */
+.house-stack:hover .house-card-wrapper {
+  transform: translateX(calc(var(--card-index) * 28px));
 }
-.foundation-stack:hover .foundation-cards {
+.house-stack:hover .house-cards {
   z-index: 30;
   position: relative;
 }
-.foundation-stack:hover {
+.house-stack:hover {
   z-index: 30;
+}
+/* Keep count badge visible on hover */
+.house-stack:hover .house-count {
+  z-index: 31;
 }
 
 /* Tonj banner */
