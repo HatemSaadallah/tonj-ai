@@ -5,7 +5,11 @@
 use rand::seq::SliceRandom;
 use rand::thread_rng;
 use serde::{Deserialize, Serialize};
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
+
+/// Turn duration in seconds.
+pub const TURN_TIME_SECS: u64 = 20;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Suit {
@@ -115,6 +119,8 @@ pub struct GameState {
     /// 8 foundations (Ace→King by suit). Center.
     pub foundations: [Foundation; 8],
     pub last_event: Option<GameEvent>,
+    /// Unix timestamp (ms) when the current turn expires. `None` if game not in progress.
+    pub turn_deadline_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -160,7 +166,23 @@ pub enum RulesError {
     GameFinished,
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn deadline_from_now() -> Option<u64> {
+    Some(now_ms() + TURN_TIME_SECS * 1000)
+}
+
 impl GameState {
+    /// Reset the turn deadline to TURN_TIME_SECS from now.
+    pub fn reset_deadline(&mut self) {
+        self.turn_deadline_ms = deadline_from_now();
+    }
+
     pub fn new(player_a: &str, player_b: &str, config: RulesConfig) -> Self {
         let mut deck_a = standard_deck(0);
         let mut deck_b = standard_deck(1);
@@ -208,6 +230,7 @@ impl GameState {
                 cards: Vec::new(),
             }),
             last_event: None,
+            turn_deadline_ms: deadline_from_now(),
         }
     }
 
@@ -377,6 +400,7 @@ impl GameState {
         match mv {
             Move::Resign => {
                 self.status = GameStatus::Finished;
+                self.turn_deadline_ms = None;
                 self.last_event = Some(GameEvent::GameEnd {
                     winner: 1 - player,
                 });
@@ -387,7 +411,7 @@ impl GameState {
         if player != self.turn_player {
             return Err(RulesError::IllegalMove);
         }
-        match mv {
+        let result = match mv {
             Move::DrawFromHand => {
                 if self.players[player].staged_hand.is_some() {
                     return Err(RulesError::IllegalMove);
@@ -396,22 +420,22 @@ impl GameState {
                 if self.has_foundation_play(player) {
                     self.turn_player = 1 - player;
                     self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                    return Ok(());
+                    return Ok(self.reset_deadline());
                 }
                 let me = &mut self.players[player];
                 if !me.hand.is_empty() {
                     let card = me.hand.pop().unwrap();
                     me.staged_hand = Some(card);
-                    return Ok(());
+                    Ok(())
+                } else if me.waste.is_empty() {
+                    Err(RulesError::IllegalMove)
+                } else {
+                    std::mem::swap(&mut me.hand, &mut me.waste);
+                    me.hand.reverse();
+                    let card = me.hand.pop().unwrap();
+                    me.staged_hand = Some(card);
+                    Ok(())
                 }
-                if me.waste.is_empty() {
-                    return Err(RulesError::IllegalMove);
-                }
-                std::mem::swap(&mut me.hand, &mut me.waste);
-                me.hand.reverse();
-                let card = me.hand.pop().unwrap();
-                me.staged_hand = Some(card);
-                Ok(())
             }
             Move::Play { card, target } => {
                 // Auto-Tonj: playing to a non-foundation target when a foundation
@@ -420,7 +444,7 @@ impl GameState {
                 if !is_foundation && self.has_foundation_play(player) {
                     self.turn_player = 1 - player;
                     self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                    return Ok(());
+                    return Ok(self.reset_deadline());
                 }
                 self.play_card(player, card, target.clone())?;
                 self.last_event = Some(GameEvent::CardPlayed {
@@ -437,7 +461,7 @@ impl GameState {
                 if self.has_foundation_play(player) {
                     self.turn_player = 1 - player;
                     self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                    return Ok(());
+                    return Ok(self.reset_deadline());
                 }
                 let me = &mut self.players[player];
                 if me.staged_hand != Some(card) {
@@ -450,7 +474,14 @@ impl GameState {
                 Ok(())
             }
             Move::Resign => Err(RulesError::IllegalMove),
+        };
+        if result.is_ok() {
+            self.reset_deadline();
+            if self.status == GameStatus::Finished {
+                self.turn_deadline_ms = None;
+            }
         }
+        result
     }
 
     fn play_card(

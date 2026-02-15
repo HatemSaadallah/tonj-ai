@@ -1,6 +1,6 @@
-use crate::ai::bots::{AiProfile, Bot, HeuristicBot, IsmctsBot};
+use crate::ai::bots::AiProfile;
 use crate::app::state::WsServerMessage;
-use crate::domain::rules::{GameState, Move, RulesConfig};
+use crate::domain::rules::{GameState, GameStatus, Move, RulesConfig, ZoneTarget};
 use crate::infra::db::MongoRepo;
 use crate::infra::models::MatchDocument;
 use chrono::Utc;
@@ -10,6 +10,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, RwLock};
 
 #[derive(Clone)]
@@ -30,6 +31,8 @@ pub enum MatchCommand {
     UpdatePlayers { players: Vec<String> },
     PlayerMove { user_id: String, mv: Move },
     GetState { reply: tokio::sync::oneshot::Sender<GameState> },
+    /// Sent by the turn-timer task when the deadline expires.
+    TimerExpired { deadline_ms: u64 },
 }
 
 impl MatchManager {
@@ -166,19 +169,47 @@ impl MatchManager {
             .await
             .insert(match_id.clone(), handle.clone());
 
+        let tx_for_timer = handle.tx.clone();
         tokio::spawn(async move {
             let mut state: GameState =
                 serde_json::from_str(&doc.state_json).unwrap_or_else(|_| {
                     GameState::new("p1", "p2", RulesConfig::default())
                 });
             let mut players = doc.players.clone();
-            let ai_profile = doc.ai_profile.clone();
             let mode = doc.mode.clone();
-            let ai_bot: Option<IsmctsBot> = ai_profile
-                .as_ref()
-                .and_then(|profile| load_profile(profile).ok())
-                .map(|profile| IsmctsBot { profile });
-            let baseline = HeuristicBot;
+
+            // Helper: broadcast state, save to DB, and schedule the turn timer.
+            macro_rules! broadcast_and_schedule {
+                () => {
+                    let _ = events.send(snapshot_message(&state));
+                    if let Some(event) = &state.last_event {
+                        let _ = events.send(WsServerMessage {
+                            kind: "match_event".to_string(),
+                            payload: serde_json::to_value(event).unwrap_or(json!({})),
+                        });
+                    }
+                    let _ = repo.save_match(&MatchDocument {
+                        _id: match_id.clone(),
+                        status: if players.len() == 2 { "active".to_string() } else { doc.status.clone() },
+                        players: players.clone(),
+                        invite_code: doc.invite_code.clone(),
+                        state_json: serde_json::to_string(&state).unwrap_or_default(),
+                        updated_at: Utc::now(),
+                        winner: doc.winner.clone(),
+                        mode: doc.mode.clone(),
+                        ai_profile: doc.ai_profile.clone(),
+                    }).await;
+                    // Schedule turn timer if game still in progress
+                    if let Some(deadline) = state.turn_deadline_ms {
+                        schedule_turn_timer(tx_for_timer.clone(), deadline);
+                    }
+                }
+            }
+
+            // Schedule initial timer for the game in progress
+            if let Some(deadline) = state.turn_deadline_ms {
+                schedule_turn_timer(tx_for_timer.clone(), deadline);
+            }
 
             while let Some(cmd) = rx.recv().await {
                 match cmd {
@@ -197,11 +228,34 @@ impl MatchManager {
                         tracing::debug!(match_id = %match_id, "match GetState");
                         let _ = reply.send(state.clone());
                     }
+                    MatchCommand::TimerExpired { deadline_ms } => {
+                        // Only act if the deadline still matches (hasn't been reset by a move)
+                        if state.turn_deadline_ms != Some(deadline_ms) {
+                            tracing::debug!(match_id = %match_id, "timer expired but deadline changed, ignoring");
+                            continue;
+                        }
+                        if state.status != GameStatus::InProgress {
+                            continue;
+                        }
+                        let player = state.turn_player;
+                        let legal = state.legal_moves(player);
+                        tracing::info!(match_id = %match_id, player = player, legal_count = legal.len(), "turn timer expired, auto-playing");
+                        if legal.is_empty() {
+                            // No legal moves at all — pass the turn (end_turn via discard path isn't possible,
+                            // so just skip; the game rules should never reach here).
+                            tracing::warn!(match_id = %match_id, "timer: zero legal moves, skipping");
+                            continue;
+                        }
+                        let mv = pick_auto_move(&state, player).unwrap_or_else(|| legal[0].clone());
+                        tracing::info!(match_id = %match_id, mv = ?mv, "auto-play move");
+                        if let Err(e) = state.apply_move(player, mv.clone()) {
+                            tracing::warn!(match_id = %match_id, error = ?e, mv = ?mv, "auto-play apply_move FAILED");
+                            continue;
+                        }
+                        broadcast_and_schedule!();
+                    }
                     MatchCommand::PlayerMove { user_id, mv } => {
-                        // In pvai mode, the human controls both sides (for testing).
-                        // Resolve player index: match creator can act as either player.
                         let player = if mode == "pvai" {
-                            // Human always plays as current turn_player
                             if players.first().map(|s| s.as_str()) == Some(&user_id) {
                                 state.turn_player
                             } else {
@@ -259,66 +313,74 @@ impl MatchManager {
                                 continue;
                             }
                         }
-                        if true {
-                            let _ = events.send(snapshot_message(&state));
-                            if let Some(event) = &state.last_event {
-                                let _ = events.send(WsServerMessage {
-                                    kind: "match_event".to_string(),
-                                    payload: serde_json::to_value(event).unwrap_or(json!({})),
-                                });
-                            }
-                            // AI auto-play disabled for testing — human controls both sides.
-                            // TODO: re-enable when hooking up real AI
-                            if false && mode == "pvai" {
-                                let mut ai_moves = 0;
-                                tracing::info!(match_id = %match_id, turn_player = state.turn_player, "AI loop start");
-                                while state.turn_player == 1
-                                    && state.status == crate::domain::rules::GameStatus::InProgress
-                                    && ai_moves < 200
-                                {
-                                    let ai_move = if let Some(bot) = &ai_bot {
-                                        bot.select_move(&state, 1)
-                                    } else {
-                                        baseline.select_move(&state, 1)
-                                    };
-                                    if let Some(ai_mv) = ai_move {
-                                        tracing::info!(match_id = %match_id, ai_move = ?ai_mv, ai_moves = ai_moves, "AI move");
-                                        if state.apply_move(1, ai_mv.clone()).is_err() {
-                                            tracing::warn!(match_id = %match_id, ai_move = ?ai_mv, "AI apply_move failed");
-                                            break;
-                                        }
-                                        let _ = events.send(snapshot_message(&state));
-                                        ai_moves += 1;
-                                    } else {
-                                        tracing::info!(match_id = %match_id, "AI no move available");
-                                        break;
-                                    }
-                                }
-                                tracing::info!(match_id = %match_id, ai_moves = ai_moves, turn_player = state.turn_player, "AI loop done");
-                            }
-                            let _ = repo.save_match(&MatchDocument {
-                                _id: match_id.clone(),
-                                status: if players.len() == 2 {
-                                    "active".to_string()
-                                } else {
-                                    doc.status.clone()
-                                },
-                                players: players.clone(),
-                                invite_code: doc.invite_code.clone(),
-                                state_json: serde_json::to_string(&state).unwrap_or_default(),
-                                updated_at: Utc::now(),
-                                winner: doc.winner.clone(),
-                                mode: doc.mode.clone(),
-                                ai_profile: doc.ai_profile.clone(),
-                            })
-                            .await;
-                        }
+                        broadcast_and_schedule!();
                     }
                 }
             }
         });
         Ok(())
     }
+}
+
+/// Schedule a tokio task that sends `TimerExpired` after the deadline passes.
+fn schedule_turn_timer(tx: mpsc::Sender<MatchCommand>, deadline_ms: u64) {
+    tokio::spawn(async move {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        if deadline_ms > now {
+            tokio::time::sleep(Duration::from_millis(deadline_ms - now)).await;
+        }
+        let _ = tx.send(MatchCommand::TimerExpired { deadline_ms }).await;
+    });
+}
+
+/// Pick a legal move for auto-play when the turn timer expires.
+/// Priority: reserve→foundation, any→foundation, reserve→any, any play, draw, discard.
+fn pick_auto_move(state: &GameState, player: usize) -> Option<Move> {
+    let moves = state.legal_moves(player);
+    if moves.is_empty() {
+        return None;
+    }
+    let reserve_top = state.players[player].reserve.last().copied();
+    let is_reserve = |mv: &Move| -> bool {
+        if let Move::Play { card, .. } = mv {
+            reserve_top.map_or(false, |rt| *card == rt)
+        } else {
+            false
+        }
+    };
+    let is_foundation = |mv: &Move| -> bool {
+        matches!(mv, Move::Play { target: ZoneTarget::Foundation { .. }, .. })
+    };
+
+    // 1. Reserve card → foundation
+    if let Some(mv) = moves.iter().find(|m| is_reserve(m) && is_foundation(m)) {
+        return Some(mv.clone());
+    }
+    // 2. Any card → foundation
+    if let Some(mv) = moves.iter().find(|m| is_foundation(m)) {
+        return Some(mv.clone());
+    }
+    // 3. Reserve card → any target
+    if let Some(mv) = moves.iter().find(|m| is_reserve(m)) {
+        return Some(mv.clone());
+    }
+    // 4. Any play move
+    if let Some(mv) = moves.iter().find(|m| matches!(m, Move::Play { .. })) {
+        return Some(mv.clone());
+    }
+    // 5. Draw from hand
+    if let Some(mv) = moves.iter().find(|m| matches!(m, Move::DrawFromHand)) {
+        return Some(mv.clone());
+    }
+    // 6. Discard to waste
+    if let Some(mv) = moves.iter().find(|m| matches!(m, Move::DiscardToWaste { .. })) {
+        return Some(mv.clone());
+    }
+    // Fallback: just pick the first legal move (should always be covered above)
+    moves.into_iter().next()
 }
 
 fn snapshot_message(state: &GameState) -> WsServerMessage {

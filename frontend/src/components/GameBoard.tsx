@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback, useMemo, type DragEvent } from 'react';
+import { useState, useRef, useEffect, useCallback, type DragEvent } from 'react';
 import type { Card as CardType, GameState } from '../game-types';
 import { Card } from './Card';
 import {
@@ -16,6 +16,15 @@ import {
   getLegalMoves,
   type LegalMove,
 } from '../legal-moves';
+import {
+  playCardPlace,
+  playCardFlip,
+  playCardDraw,
+  playCardDiscard,
+  playFoundation,
+  playTonj,
+  playTimerTick,
+} from '../sounds';
 
 /** Flying card animation state */
 interface FlyingCard {
@@ -106,52 +115,22 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   const canIDraw = canDrawFromHand(state, activePlayer);
   const canIDiscard = canDiscard(state, activePlayer);
 
-  // --- Turn countdown timer (20s, resets on every state change) ---
+  // --- Turn countdown timer (driven by backend deadline) ---
   const TURN_TIME = 20;
-  // Derive a fingerprint from state so we can detect changes
-  const stateFingerprint = `${state.turn_player}-${state.players[0]?.reserve?.length}-${state.players[0]?.hand?.length}-${state.players[0]?.waste?.length}-${state.players[1]?.reserve?.length}-${state.players[1]?.hand?.length}-${state.players[1]?.waste?.length}-${state.foundations?.map(f => f.cards.length).join(',')}-${state.houses?.map(h => h.length).join(',')}`;
-
-  // Compute a deadline that resets whenever stateFingerprint changes
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const turnDeadline = useMemo(() => Date.now() + TURN_TIME * 1000, [stateFingerprint]);
   const [timeLeft, setTimeLeft] = useState(TURN_TIME);
 
-  // Tick the countdown based on deadline
+  // Tick the countdown based on the backend-supplied deadline
   useEffect(() => {
-    if (state.status !== 'InProgress') return;
+    if (state.status !== 'InProgress' || !state.turn_deadline_ms) return;
+    const deadline = state.turn_deadline_ms;
     const tick = () => {
-      const remaining = Math.max(0, Math.ceil((turnDeadline - Date.now()) / 1000));
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
       setTimeLeft(remaining);
     };
     tick();
     const interval = setInterval(tick, 250);
     return () => clearInterval(interval);
-  }, [turnDeadline, state.status]);
-
-  // Auto-play when timer hits 0: pick any legal move for the active player
-  useEffect(() => {
-    if (timeLeft !== 0 || state.status !== 'InProgress') return;
-    const moves = getLegalMoves(state, state.turn_player);
-    if (moves.length === 0) {
-      onResign();
-      return;
-    }
-    // Prefer foundation plays, then house plays, then draw, then discard
-    const play = moves.find((m) => m.type === 'play' && m.target?.type === 'foundation')
-      ?? moves.find((m) => m.type === 'play')
-      ?? moves.find((m) => m.type === 'draw')
-      ?? moves.find((m) => m.type === 'discard');
-    if (!play) { onResign(); return; }
-
-    if (play.type === 'draw') {
-      onMove(moveDrawFromHand());
-    } else if (play.type === 'discard' && play.card) {
-      onMove(moveDiscardToWaste(play.card));
-    } else if (play.type === 'play' && play.card && play.target) {
-      const target = toZoneTarget(play.target);
-      onMove(movePlay(play.card, target));
-    }
-  }, [timeLeft, state, onMove, onResign]);
+  }, [state.turn_deadline_ms, state.status]);
 
   /** Find a card element's bounding rect by searching for it in the board */
   const getCardRect = useCallback((card: CardType): DOMRect | null => {
@@ -173,17 +152,29 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
 
   /** Launch a flying card animation, then send the move */
   const animateAndMove = useCallback((card: CardType, toZone: string, movePayload: unknown) => {
+    // Play sound based on destination
+    if (toZone.startsWith('foundation')) playFoundation();
+    else if (toZone.startsWith('waste')) playCardDiscard();
+    else playCardPlace();
+
     const fromRect = getCardRect(card);
     if (!fromRect) {
-      // Can't find source — just send move immediately
       onMove(movePayload);
       return;
     }
     const id = ++flyIdRef.current;
     setFlyingCards((prev) => [...prev, { card, fromRect, toZone, id }]);
-    // Send the move after a short delay so animation starts from source position
     setTimeout(() => onMove(movePayload), 50);
   }, [getCardRect, onMove]);
+
+  // Play a warning tick sound in the last 5 seconds
+  useEffect(() => {
+    if (timeLeft > 0 && timeLeft <= 5 && state.status === 'InProgress') {
+      playTimerTick();
+    }
+  }, [timeLeft, state.status]);
+
+  // (Auto-play on timer expiry is handled by the backend)
 
   /** Remove a flying card after animation completes */
   const removeFlyingCard = useCallback((id: number) => {
@@ -269,10 +260,11 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   const handleCardClick = (card: CardType) => {
     const plays = legalMovesForCard(card, legalMoves);
     console.log('[CardClick]', card, 'plays:', plays);
+    playCardFlip();
     if (selectedCard && cardEq(selectedCard, card)) {
-      setSelectedCard(null); // deselect
+      setSelectedCard(null);
     } else {
-      setSelectedCard(card); // select regardless of available moves
+      setSelectedCard(card);
     }
   };
 
@@ -361,6 +353,13 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   const lastEvent = state.last_event as Record<string, unknown> | null;
   const isTonjEvent = lastEvent && typeof lastEvent === 'object' && 'Tonj' in lastEvent;
 
+  // Play Tonj sound when event fires
+  const prevTonjRef = useRef(false);
+  useEffect(() => {
+    if (isTonjEvent && !prevTonjRef.current) playTonj();
+    prevTonjRef.current = !!isTonjEvent;
+  }, [isTonjEvent]);
+
   // Click on any empty area deselects the card
   const handleBoardClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -430,7 +429,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
                     card={{ suit: 'Spades', rank: 'Ace', deck_id: 99 }}
                     faceDown
                     compact
-                    onClick={canIDraw && state.turn_player === 1 ? () => onMove(moveDrawFromHand()) : undefined}
+                    onClick={canIDraw && state.turn_player === 1 ? () => { playCardDraw(); onMove(moveDrawFromHand()); } : undefined}
                   />
                 ) : (
                   <div className="game-pile-empty" />
@@ -590,7 +589,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
                     card={{ suit: 'Spades', rank: 'Ace', deck_id: 99 }}
                     faceDown
                     compact
-                    onClick={canIDraw && state.turn_player === 0 ? () => onMove(moveDrawFromHand()) : undefined}
+                    onClick={canIDraw && state.turn_player === 0 ? () => { playCardDraw(); onMove(moveDrawFromHand()); } : undefined}
                   />
                 ) : (
                   <div className="game-pile-empty" />
@@ -605,7 +604,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
         {canIDraw && (
           <button
             className="game-btn game-btn-draw"
-            onClick={() => onMove(moveDrawFromHand())}
+            onClick={() => { playCardDraw(); onMove(moveDrawFromHand()); }}
           >
             Draw
           </button>
@@ -613,7 +612,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
         {canIDiscard && me?.staged_hand && (
           <button
             className="game-btn game-btn-discard"
-            onClick={() => onMove(moveDiscardToWaste(me.staged_hand!))}
+            onClick={() => { playCardDiscard(); onMove(moveDiscardToWaste(me.staged_hand!)); }}
           >
             Discard to Waste
           </button>

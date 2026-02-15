@@ -48,6 +48,8 @@ export interface GameState {
   houses: Card[][];
   foundations: Foundation[];
   last_event: unknown;
+  /** Unix timestamp (ms) when the current turn expires. null if game not in progress. */
+  turn_deadline_ms: number | null;
 }
 
 export type ZoneTarget =
