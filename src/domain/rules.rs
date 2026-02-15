@@ -353,15 +353,14 @@ impl GameState {
         self.can_load_opponent_reserve(card, opp) || self.can_load_opponent_waste(card, opp)
     }
 
+    /// Staged hand must be discarded when it has no valid play anywhere.
+    /// Uses card_has_any_play directly to avoid infinite recursion with legal_moves_inner.
     fn must_discard(&self, player: usize) -> bool {
         let me = &self.players[player];
         let Some(staged) = me.staged_hand else {
             return false;
         };
-        let has_play = self.legal_moves_inner(player, false).iter().any(|m| {
-            matches!(m, Move::Play { card, .. } | Move::TonjInterrupt { card, .. } if *card == staged)
-        });
-        !has_play
+        !self.card_has_any_play(staged, player)
     }
 
     fn can_play_to_foundation(&self, card: Card, index: usize) -> bool {

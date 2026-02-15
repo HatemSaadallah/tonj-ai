@@ -198,12 +198,20 @@ impl MatchManager {
                         let _ = reply.send(state.clone());
                     }
                     MatchCommand::PlayerMove { user_id, mv } => {
-                        tracing::info!(match_id = %match_id, user_id = %user_id, "match PlayerMove");
                         let player = players
                             .iter()
                             .position(|id| *id == user_id)
                             .unwrap_or(usize::MAX);
+                        tracing::info!(
+                            match_id = %match_id,
+                            user_id = %user_id,
+                            player_index = player,
+                            turn_player = state.turn_player,
+                            mv = ?mv,
+                            "match PlayerMove"
+                        );
                         if player == usize::MAX {
+                            tracing::warn!(match_id = %match_id, user_id = %user_id, players = ?players, "unknown player");
                             let _ = events.send(WsServerMessage {
                                 kind: "error".to_string(),
                                 payload: json!({ "reason": "unknown player" }),
@@ -212,13 +220,39 @@ impl MatchManager {
                         }
                         let is_tonj = matches!(mv, crate::domain::rules::Move::TonjInterrupt { .. });
                         if !is_tonj && player != state.turn_player {
+                            tracing::warn!(
+                                match_id = %match_id,
+                                player = player,
+                                turn_player = state.turn_player,
+                                "not your turn"
+                            );
                             let _ = events.send(WsServerMessage {
                                 kind: "error".to_string(),
                                 payload: json!({ "reason": "not your turn" }),
                             });
                             continue;
                         }
-                        if state.apply_move(player, mv.clone()).is_ok() {
+                        let legal = state.legal_moves(player);
+                        tracing::info!(
+                            match_id = %match_id,
+                            legal_count = legal.len(),
+                            legal_moves = ?legal,
+                            "legal moves before apply"
+                        );
+                        match state.apply_move(player, mv.clone()) {
+                            Ok(()) => {
+                                tracing::info!(match_id = %match_id, "apply_move OK");
+                            }
+                            Err(e) => {
+                                tracing::warn!(match_id = %match_id, error = ?e, mv = ?mv, "apply_move FAILED");
+                                let _ = events.send(WsServerMessage {
+                                    kind: "error".to_string(),
+                                    payload: json!({ "reason": format!("{e}") }),
+                                });
+                                continue;
+                            }
+                        }
+                        if true {
                             let _ = events.send(snapshot_message(&state));
                             if let Some(event) = &state.last_event {
                                 let _ = events.send(WsServerMessage {
@@ -226,16 +260,33 @@ impl MatchManager {
                                     payload: serde_json::to_value(event).unwrap_or(json!({})),
                                 });
                             }
-                            if mode == "pvai" && state.turn_player == 1 {
-                                let ai_move = if let Some(bot) = &ai_bot {
-                                    bot.select_move(&state, 1)
-                                } else {
-                                    baseline.select_move(&state, 1)
-                                };
-                                if let Some(ai_mv) = ai_move {
-                                    let _ = state.apply_move(1, ai_mv);
-                                    let _ = events.send(snapshot_message(&state));
+                            // AI plays all moves until its turn ends
+                            if mode == "pvai" {
+                                let mut ai_moves = 0;
+                                tracing::info!(match_id = %match_id, turn_player = state.turn_player, "AI loop start");
+                                while state.turn_player == 1
+                                    && state.status == crate::domain::rules::GameStatus::InProgress
+                                    && ai_moves < 200
+                                {
+                                    let ai_move = if let Some(bot) = &ai_bot {
+                                        bot.select_move(&state, 1)
+                                    } else {
+                                        baseline.select_move(&state, 1)
+                                    };
+                                    if let Some(ai_mv) = ai_move {
+                                        tracing::info!(match_id = %match_id, ai_move = ?ai_mv, ai_moves = ai_moves, "AI move");
+                                        if state.apply_move(1, ai_mv.clone()).is_err() {
+                                            tracing::warn!(match_id = %match_id, ai_move = ?ai_mv, "AI apply_move failed");
+                                            break;
+                                        }
+                                        let _ = events.send(snapshot_message(&state));
+                                        ai_moves += 1;
+                                    } else {
+                                        tracing::info!(match_id = %match_id, "AI no move available");
+                                        break;
+                                    }
                                 }
+                                tracing::info!(match_id = %match_id, ai_moves = ai_moves, turn_player = state.turn_player, "AI loop done");
                             }
                             let _ = repo.save_match(&MatchDocument {
                                 _id: match_id.clone(),

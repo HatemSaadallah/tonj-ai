@@ -118,18 +118,19 @@ async fn handle_client_message(
     msg: WsClientMessage,
     handle: &crate::app::match_manager::MatchHandle,
 ) {
-    tracing::debug!(kind = %msg.kind, "ws client message");
+    tracing::info!(kind = %msg.kind, payload = %msg.payload, "ws client message");
     match msg.kind.as_str() {
         "play_move" => {
+            tracing::info!(user_id = %user_id, raw_payload = %msg.payload, "ws play_move raw");
             match serde_json::from_value::<Move>(msg.payload) {
                 Ok(mv) => {
-                    tracing::info!(user_id = %user_id, mv = ?mv, "ws play_move");
+                    tracing::info!(user_id = %user_id, mv = ?mv, "ws play_move parsed ok");
                     let _ = handle
                         .tx
                         .send(MatchCommand::PlayerMove { user_id, mv })
                         .await;
                 }
-                Err(e) => tracing::warn!(error = %e, "ws play_move parse failed"),
+                Err(e) => tracing::warn!(user_id = %user_id, error = %e, "ws play_move parse FAILED"),
             }
         }
         "request_tonj_interrupt" => {

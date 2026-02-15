@@ -1,4 +1,4 @@
-import { useState, useCallback, type DragEvent } from 'react';
+import { useState, useRef, useEffect, type DragEvent } from 'react';
 import type { Card as CardType, GameState } from '../game-types';
 import { Card } from './Card';
 import {
@@ -56,6 +56,15 @@ function dropZonesForCard(card: CardType, legalMoves: LegalMove[]): Set<DropZone
   return zones;
 }
 
+function matchZone(m: LegalMove, zone: DropZone): boolean {
+  if (!m.target) return false;
+  if (m.target.type === 'foundation' && zone === `foundation:${m.target.index}`) return true;
+  if (m.target.type === 'house' && zone === `house:${m.target.index}`) return true;
+  if (m.target.type === 'opponentReserve' && zone === `opponentReserve:${m.target.player}`) return true;
+  if (m.target.type === 'opponentWaste' && zone === `opponentWaste:${m.target.player}`) return true;
+  return false;
+}
+
 const toZoneTarget = (
   t:
     | { type: 'foundation'; index: number }
@@ -73,73 +82,100 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   const [draggingCard, setDraggingCard] = useState<CardType | null>(null);
   const [dragOverZone, setDragOverZone] = useState<DropZone | null>(null);
 
+  // Use a ref so dragover/drop handlers always see the current dragged card
+  // without waiting for a React re-render.
+  const draggingCardRef = useRef<CardType | null>(null);
+  const legalMovesRef = useRef<LegalMove[]>([]);
+
   const legalMoves = getLegalMoves(state, myIndex);
+  useEffect(() => {
+    legalMovesRef.current = legalMoves;
+  });
+
   const me = state.players[myIndex];
   const opponent = state.players[1 - myIndex];
   const isMyTurn = state.turn_player === myIndex;
   const canIDraw = canDrawFromHand(state, myIndex);
   const canIDiscard = canDiscard(state, myIndex);
 
-  // Valid drop zones for the card being dragged
+  // Log game state on every render
+  useEffect(() => {
+    console.log('[GameBoard] render', {
+      myIndex,
+      isMyTurn,
+      turnPlayer: state.turn_player,
+      legalMovesCount: legalMoves.length,
+      legalMoves,
+      reserveTop: me?.reserve?.length ? me.reserve[me.reserve.length - 1] : null,
+      stagedHand: me?.staged_hand,
+      canIDraw,
+      canIDiscard,
+    });
+  }, [state, myIndex]);
+
+  // Valid drop zones for the card being dragged (for rendering highlights)
   const validDropZones = draggingCard ? dropZonesForCard(draggingCard, legalMoves) : new Set<DropZone>();
 
   // --- Drag handlers ---
-  const handleDragStart = useCallback((card: CardType, e: DragEvent<HTMLDivElement>) => {
+  const handleDragStart = (card: CardType, e: DragEvent<HTMLDivElement>) => {
+    const zones = dropZonesForCard(card, legalMoves);
+    console.log('[DragStart]', card, 'validZones:', [...zones]);
     e.dataTransfer.setData('application/json', JSON.stringify(card));
     e.dataTransfer.effectAllowed = 'move';
+    draggingCardRef.current = card;
     setDraggingCard(card);
     setSelectedCard(null);
-  }, []);
+  };
 
-  const handleDragEnd = useCallback(() => {
+  const handleDragEnd = () => {
+    draggingCardRef.current = null;
     setDraggingCard(null);
     setDragOverZone(null);
-  }, []);
+  };
 
-  const handleDragOver = useCallback((zone: DropZone, e: DragEvent<HTMLDivElement>) => {
-    if (validDropZones.has(zone)) {
+  // Uses ref so it works immediately, even before React re-renders after dragstart
+  const handleDragOver = (zone: DropZone, e: DragEvent<HTMLDivElement>) => {
+    const card = draggingCardRef.current;
+    if (!card) return;
+    const zones = dropZonesForCard(card, legalMovesRef.current);
+    if (zones.has(zone)) {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
       setDragOverZone(zone);
     }
-  }, [validDropZones]);
+  };
 
-  const handleDragLeave = useCallback((zone: DropZone) => {
+  const handleDragLeave = (zone: DropZone) => {
     setDragOverZone((prev) => (prev === zone ? null : prev));
-  }, []);
+  };
 
-  const handleDrop = useCallback((zone: DropZone, e: DragEvent<HTMLDivElement>) => {
+  const handleDrop = (zone: DropZone, e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setDragOverZone(null);
+    draggingCardRef.current = null;
     setDraggingCard(null);
 
     let card: CardType;
     try {
       card = JSON.parse(e.dataTransfer.getData('application/json'));
     } catch {
+      console.warn('[Drop] failed to parse card from dataTransfer');
       return;
     }
 
-    // Find the matching legal move
-    const movesForCard = legalMovesForCard(card, legalMoves);
-    const match = movesForCard.find((m) => {
-      if (!m.target) return false;
-      if (m.target.type === 'foundation' && zone === `foundation:${m.target.index}`) return true;
-      if (m.target.type === 'house' && zone === `house:${m.target.index}`) return true;
-      if (m.target.type === 'opponentReserve' && zone === `opponentReserve:${m.target.player}`) return true;
-      if (m.target.type === 'opponentWaste' && zone === `opponentWaste:${m.target.player}`) return true;
-      return false;
-    });
+    const movesForCard = legalMovesForCard(card, legalMovesRef.current);
+    console.log('[Drop]', { zone, card, movesForCard });
+    const match = movesForCard.find((m) => matchZone(m, zone));
 
     if (match?.target) {
       const target = toZoneTarget(match.target);
-      if (match.type === 'tonj') {
-        onMove(moveTonjInterrupt(card, target));
-      } else {
-        onMove(movePlay(card, target));
-      }
+      const payload = match.type === 'tonj' ? moveTonjInterrupt(card, target) : movePlay(card, target);
+      console.log('[Drop] sending move', JSON.stringify(payload));
+      onMove(payload);
+    } else {
+      console.warn('[Drop] no matching legal move for zone', zone);
     }
-  }, [legalMoves, onMove]);
+  };
 
   // --- Click handlers (kept for non-drag interaction) ---
   const handleCardClick = (card: CardType) => {
@@ -160,14 +196,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   const handleZoneClick = (zone: DropZone) => {
     if (!selectedCard) return;
     const movesForCard = legalMovesForCard(selectedCard, legalMoves);
-    const match = movesForCard.find((m) => {
-      if (!m.target) return false;
-      if (m.target.type === 'foundation' && zone === `foundation:${m.target.index}`) return true;
-      if (m.target.type === 'house' && zone === `house:${m.target.index}`) return true;
-      if (m.target.type === 'opponentReserve' && zone === `opponentReserve:${m.target.player}`) return true;
-      if (m.target.type === 'opponentWaste' && zone === `opponentWaste:${m.target.player}`) return true;
-      return false;
-    });
+    const match = movesForCard.find((m) => matchZone(m, zone));
     if (match?.target) {
       const target = toZoneTarget(match.target);
       if (match.type === 'tonj') {
