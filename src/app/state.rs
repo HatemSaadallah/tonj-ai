@@ -1,7 +1,6 @@
 use crate::infra::db::MongoRepo;
 use crate::app::match_manager::MatchManager;
 use chrono::{DateTime, Utc};
-use leptos::LeptosOptions;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::sync::Arc;
@@ -12,30 +11,17 @@ pub struct AppState {
     pub config: AppConfig,
     pub db: MongoRepo,
     pub matches: MatchManager,
-    pub leptos_options: LeptosOptions,
     pub rate_limiter: Arc<RwLock<RateLimiter>>,
 }
 
 impl AppState {
-    pub fn new(
-        config: AppConfig,
-        db: MongoRepo,
-        matches: MatchManager,
-        leptos_options: LeptosOptions,
-    ) -> Self {
+    pub fn new(config: AppConfig, db: MongoRepo, matches: MatchManager) -> Self {
         Self {
             config,
             db,
             matches,
-            leptos_options,
             rate_limiter: Arc::new(RwLock::new(RateLimiter::default())),
         }
-    }
-}
-
-impl axum::extract::FromRef<AppState> for LeptosOptions {
-    fn from_ref(state: &AppState) -> Self {
-        state.leptos_options.clone()
     }
 }
 

@@ -1,0 +1,14 @@
+{
+  "name": "tonj",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n backend,frontend -c blue,green \"cargo watch -x run -w src -w Cargo.toml\" \"cd frontend && npm run dev\"",
+    "dev:docker": "docker compose up --build app-dev mongodb",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev:backend": "cargo watch -x run -w src -w Cargo.toml",
+    "build": "cd frontend && npm run build && cargo build --release"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  }
+}

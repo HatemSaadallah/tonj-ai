@@ -1,27 +1,39 @@
 # Tonj (2-Player Online Card Game)
 
-Production-ready starter for a Jawaker-style 2-player Tonj game using Rust + Leptos + Axum + MongoDB.
+Jawaker-style 2-player Tonj game using Rust + React + Axum + MongoDB.
 
 ## Tech Stack
-- **Frontend**: Leptos (SSR)
+- **Frontend**: React + TypeScript + Vite
 - **Backend**: Axum (Tokio runtime) + WebSocket
 - **Database**: MongoDB
 - **Auth**: Email/password + Argon2id + HTTP-only cookie sessions
 - **Containerization**: Docker + docker-compose
 
 ## Quick Start
-```bash
-cargo leptos build
-docker compose up --build
-```
 
-Or for dev with hot reload:
+### Development (two terminals)
 ```bash
-cargo leptos watch
-```
+# Terminal 1: backend
+cargo run
 
+# Terminal 2: frontend (Vite dev server with HMR)
+cd frontend && npm install && npm run dev
+```
+Then open http://localhost:5173 (Vite proxies /api and /ws to the backend).
+
+### Docker
 ```bash
-cargo test
+docker compose up --build app-dev frontend-dev mongodb
+```
+- **http://localhost:3001** – React (Vite dev server with HMR)
+- **http://localhost:3002** – Backend API (direct)
+
+### Production
+```bash
+cd frontend && npm run build
+cargo build --release
+# or
+docker compose up --build app mongodb
 ```
 
 ## Environment
@@ -70,49 +82,12 @@ Server -> client messages:
 ## AI Profiles
 Profiles live in `assets/ai_profiles/{easy,medium,hard,insane}.json` and are loaded at match creation.
 
-## Game Rules
-Rules are implemented in `crates/core_rules` with configurable knobs:
-- Two standard decks (52 each)
-- 4 house piles per player (descending, alternating colors)
-- Foundations start with Aces and build ascending A→K
-- Fire zone for discards
-- TONJ interrupt mechanic (opponent can play during your turn)
-
 ## Project Structure
 ```
+frontend/           React + Vite SPA
 src/
-  domain/
-    rules.rs        (game state machine + rules + tests)
-  ai/
-    bots.rs         (heuristic + ISMCTS bots)
-  app/
-    state.rs        (config, app state, API DTOs)
-    auth.rs         (optional auth + guest mode)
-    routes.rs       (REST endpoints)
-    match_manager.rs (match actor + persistence)
-    ws.rs           (WebSocket handlers)
-  infra/
-    db.rs           (MongoDB access)
-    models.rs       (DB models)
-  ui/
-    leptos_ui.rs    (Leptos pages + WS client)
+  domain/           game logic
+  ai/               heuristic + ISMCTS bots
+  app/              auth, routes, match_manager, ws
+  infra/            MongoDB
 ```
-
-### Layering Guidelines
-- `domain/`: pure game logic; no IO, no DB, no web dependencies.
-- `ai/`: AI strategies that operate only on domain state.
-- `app/`: HTTP/WS handlers, orchestration, and app state.
-- `infra/`: database access and persistence models.
-- `ui/`: Leptos views and browser-only WebSocket client.
-
-Keep dependencies one-way (UI -> app/domain, app -> domain/infra, infra -> none).
-Avoid importing `app` or `infra` from `domain` or `ai`.
-
-```
-assets/
-  ai_profiles/
-```
-
-## Notes
-- Server is authoritative; clients send intents only.
-- Match state is persisted in MongoDB for reconnection support.
