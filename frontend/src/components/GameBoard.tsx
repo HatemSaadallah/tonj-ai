@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useCallback, type DragEvent } from 'react';
 import type { Card as CardType, GameState } from '../game-types';
 import { Card } from './Card';
 import {
@@ -15,6 +15,7 @@ import {
   canDrawFromHand,
   canDiscard,
   getLegalMoves,
+  type LegalMove,
 } from '../legal-moves';
 
 interface GameBoardProps {
@@ -29,67 +30,147 @@ function cardEq(a: CardType, b: CardType): boolean {
   return a.suit === b.suit && a.rank === b.rank && a.deck_id === b.deck_id;
 }
 
+/** Encode a drop zone as a string for matching. */
+type DropZone =
+  | `foundation:${number}`
+  | `house:${number}`
+  | `opponentReserve:${number}`
+  | `opponentWaste:${number}`
+  | 'waste';
+
+function legalMovesForCard(card: CardType, legalMoves: LegalMove[]): LegalMove[] {
+  return legalMoves.filter(
+    (m) => (m.type === 'play' || m.type === 'tonj') && m.card && cardEq(m.card, card)
+  );
+}
+
+function dropZonesForCard(card: CardType, legalMoves: LegalMove[]): Set<DropZone> {
+  const zones = new Set<DropZone>();
+  for (const m of legalMovesForCard(card, legalMoves)) {
+    if (!m.target) continue;
+    if (m.target.type === 'foundation') zones.add(`foundation:${m.target.index}`);
+    if (m.target.type === 'house') zones.add(`house:${m.target.index}`);
+    if (m.target.type === 'opponentReserve') zones.add(`opponentReserve:${m.target.player}`);
+    if (m.target.type === 'opponentWaste') zones.add(`opponentWaste:${m.target.player}`);
+  }
+  return zones;
+}
+
+const toZoneTarget = (
+  t:
+    | { type: 'foundation'; index: number }
+    | { type: 'house'; index: number }
+    | { type: 'opponentReserve' | 'opponentWaste'; player: number }
+) => {
+  if (t.type === 'foundation') return zoneFoundation(t.index);
+  if (t.type === 'house') return zoneHouse(t.index);
+  if (t.type === 'opponentReserve') return zoneOpponentReserve(t.player);
+  return zoneOpponentWaste(t.player);
+};
+
 export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameBoardProps) {
   const [selectedCard, setSelectedCard] = useState<CardType | null>(null);
-  const legalMoves = getLegalMoves(state, myIndex);
+  const [draggingCard, setDraggingCard] = useState<CardType | null>(null);
+  const [dragOverZone, setDragOverZone] = useState<DropZone | null>(null);
 
+  const legalMoves = getLegalMoves(state, myIndex);
   const me = state.players[myIndex];
   const opponent = state.players[1 - myIndex];
   const isMyTurn = state.turn_player === myIndex;
   const canIDraw = canDrawFromHand(state, myIndex);
   const canIDiscard = canDiscard(state, myIndex);
 
-  const findPlayForCard = (card: CardType) =>
-    legalMoves.find(
-      (m) =>
-        (m.type === 'play' || m.type === 'tonj') &&
-        m.card &&
-        cardEq(m.card, card)
-    );
+  // Valid drop zones for the card being dragged
+  const validDropZones = draggingCard ? dropZonesForCard(draggingCard, legalMoves) : new Set<DropZone>();
 
-  const toZoneTarget = (
-    t:
-      | { type: 'foundation'; index: number }
-      | { type: 'house'; index: number }
-      | { type: 'opponentReserve' | 'opponentWaste'; player: number }
-  ) => {
-    if (t.type === 'foundation') return zoneFoundation(t.index);
-    if (t.type === 'house') return zoneHouse(t.index);
-    if (t.type === 'opponentReserve') return zoneOpponentReserve(t.player);
-    return zoneOpponentWaste(t.player);
-  };
+  // --- Drag handlers ---
+  const handleDragStart = useCallback((card: CardType, e: DragEvent<HTMLDivElement>) => {
+    e.dataTransfer.setData('application/json', JSON.stringify(card));
+    e.dataTransfer.effectAllowed = 'move';
+    setDraggingCard(card);
+    setSelectedCard(null);
+  }, []);
 
-  const handleCardClick = (card: CardType) => {
-    const play = findPlayForCard(card);
-    if (play?.target) {
-      const target = toZoneTarget(play.target);
-      if (play.type === 'tonj') {
+  const handleDragEnd = useCallback(() => {
+    setDraggingCard(null);
+    setDragOverZone(null);
+  }, []);
+
+  const handleDragOver = useCallback((zone: DropZone, e: DragEvent<HTMLDivElement>) => {
+    if (validDropZones.has(zone)) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      setDragOverZone(zone);
+    }
+  }, [validDropZones]);
+
+  const handleDragLeave = useCallback((zone: DropZone) => {
+    setDragOverZone((prev) => (prev === zone ? null : prev));
+  }, []);
+
+  const handleDrop = useCallback((zone: DropZone, e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOverZone(null);
+    setDraggingCard(null);
+
+    let card: CardType;
+    try {
+      card = JSON.parse(e.dataTransfer.getData('application/json'));
+    } catch {
+      return;
+    }
+
+    // Find the matching legal move
+    const movesForCard = legalMovesForCard(card, legalMoves);
+    const match = movesForCard.find((m) => {
+      if (!m.target) return false;
+      if (m.target.type === 'foundation' && zone === `foundation:${m.target.index}`) return true;
+      if (m.target.type === 'house' && zone === `house:${m.target.index}`) return true;
+      if (m.target.type === 'opponentReserve' && zone === `opponentReserve:${m.target.player}`) return true;
+      if (m.target.type === 'opponentWaste' && zone === `opponentWaste:${m.target.player}`) return true;
+      return false;
+    });
+
+    if (match?.target) {
+      const target = toZoneTarget(match.target);
+      if (match.type === 'tonj') {
         onMove(moveTonjInterrupt(card, target));
       } else {
         onMove(movePlay(card, target));
       }
-      setSelectedCard(null);
-    } else if (play?.type === 'discard' && play.card && cardEq(play.card, card)) {
-      onMove(moveDiscardToWaste(card));
+    }
+  }, [legalMoves, onMove]);
+
+  // --- Click handlers (kept for non-drag interaction) ---
+  const handleCardClick = (card: CardType) => {
+    const plays = legalMovesForCard(card, legalMoves);
+    if (plays.length === 1 && plays[0].target) {
+      const target = toZoneTarget(plays[0].target);
+      if (plays[0].type === 'tonj') {
+        onMove(moveTonjInterrupt(card, target));
+      } else {
+        onMove(movePlay(card, target));
+      }
       setSelectedCard(null);
     } else {
       setSelectedCard(selectedCard && cardEq(selectedCard, card) ? null : card);
     }
   };
 
-  const handleFoundationClick = (index: number) => {
+  const handleZoneClick = (zone: DropZone) => {
     if (!selectedCard) return;
-    const play = legalMoves.find(
-      (m) =>
-        (m.type === 'play' || m.type === 'tonj') &&
-        m.card &&
-        cardEq(m.card, selectedCard) &&
-        m.target?.type === 'foundation' &&
-        m.target.index === index
-    );
-    if (play?.target) {
-      const target = toZoneTarget(play.target);
-      if (play.type === 'tonj') {
+    const movesForCard = legalMovesForCard(selectedCard, legalMoves);
+    const match = movesForCard.find((m) => {
+      if (!m.target) return false;
+      if (m.target.type === 'foundation' && zone === `foundation:${m.target.index}`) return true;
+      if (m.target.type === 'house' && zone === `house:${m.target.index}`) return true;
+      if (m.target.type === 'opponentReserve' && zone === `opponentReserve:${m.target.player}`) return true;
+      if (m.target.type === 'opponentWaste' && zone === `opponentWaste:${m.target.player}`) return true;
+      return false;
+    });
+    if (match?.target) {
+      const target = toZoneTarget(match.target);
+      if (match.type === 'tonj') {
         onMove(moveTonjInterrupt(selectedCard, target));
       } else {
         onMove(movePlay(selectedCard, target));
@@ -98,31 +179,53 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
     }
   };
 
-  const handleHouseClick = (index: number) => {
-    if (!selectedCard) return;
-    const play = legalMoves.find(
-      (m) =>
-        (m.type === 'play' || m.type === 'tonj') &&
-        m.card &&
-        cardEq(m.card, selectedCard) &&
-        m.target?.type === 'house' &&
-        m.target.index === index
+  // --- Helpers to check if a card is draggable ---
+  const isCardDraggable = (card: CardType): boolean => {
+    return legalMovesForCard(card, legalMoves).length > 0;
+  };
+
+  // Drop zone classes
+  const zoneClass = (zone: DropZone): string => {
+    const isValid = validDropZones.has(zone);
+    const isOver = dragOverZone === zone;
+    const isSelected = selectedCard !== null;
+    const classes: string[] = [];
+    if (draggingCard && isValid) classes.push('game-pile-drop-valid');
+    if (isOver) classes.push('game-pile-drop-hover');
+    if (isSelected) classes.push('game-pile-droppable');
+    return classes.join(' ');
+  };
+
+  // Drag event props for a drop zone
+  const dropProps = (zone: DropZone) => ({
+    onDragOver: (e: DragEvent<HTMLDivElement>) => handleDragOver(zone, e),
+    onDragLeave: () => handleDragLeave(zone),
+    onDrop: (e: DragEvent<HTMLDivElement>) => handleDrop(zone, e),
+    onClick: () => handleZoneClick(zone),
+  });
+
+  // Draggable card render helper
+  const renderDraggableCard = (card: CardType, compact = true) => {
+    const draggable = isCardDraggable(card);
+    return (
+      <Card
+        card={card}
+        compact={compact}
+        draggable={draggable}
+        selected={selectedCard ? cardEq(selectedCard, card) : false}
+        onClick={() => handleCardClick(card)}
+        onDragStart={(e) => {
+          handleDragStart(card, e);
+        }}
+      />
     );
-    if (play?.target) {
-      const target = toZoneTarget(play.target);
-      if (play.type === 'tonj') {
-        onMove(moveTonjInterrupt(selectedCard, target));
-      } else {
-        onMove(movePlay(selectedCard, target));
-      }
-      setSelectedCard(null);
-    }
   };
 
   const opponentName = opponent?.id?.startsWith('AI ') ? opponent.id : 'Opponent';
+  const oppIndex = 1 - myIndex;
 
   return (
-    <div className="game-board">
+    <div className="game-board" onDragEnd={handleDragEnd}>
       <div className="game-table">
         {/* Opponent area */}
         <div className="game-player-area game-opponent">
@@ -133,22 +236,22 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
             )}
           </div>
           <div className="game-piles-row">
-            <div className="game-pile game-reserve">
+            <div
+              className={`game-pile game-reserve ${zoneClass(`opponentReserve:${oppIndex}`)}`}
+              {...dropProps(`opponentReserve:${oppIndex}`)}
+            >
               {opponent?.reserve?.length ? (
-                <Card
-                  card={opponent.reserve[opponent.reserve.length - 1]}
-                  compact
-                />
+                <Card card={opponent.reserve[opponent.reserve.length - 1]} compact />
               ) : (
                 <div className="game-pile-empty" />
               )}
             </div>
-            <div className="game-pile game-waste">
+            <div
+              className={`game-pile game-waste ${zoneClass(`opponentWaste:${oppIndex}`)}`}
+              {...dropProps(`opponentWaste:${oppIndex}`)}
+            >
               {opponent?.waste?.length ? (
-                <Card
-                  card={opponent.waste[opponent.waste.length - 1]}
-                  compact
-                />
+                <Card card={opponent.waste[opponent.waste.length - 1]} compact />
               ) : (
                 <div className="game-pile-empty" />
               )}
@@ -159,58 +262,64 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
           </div>
         </div>
 
-        {/* Center: houses (4 left + 4 right), foundations 2x4 in middle */}
+        {/* Center: houses (4 left + 4 right), foundations 4x2 in middle */}
         <div className="game-center">
           <div className="game-center-layout">
-            {/* Left: houses 0–3 stacked vertically */}
+            {/* Left: houses 0–3 */}
             <div className="game-houses-col">
-              {[0, 1, 2, 3].map((i) => (
-                <div
-                  key={`h-${i}`}
-                  className={`game-pile game-house ${selectedCard ? 'game-pile-droppable' : ''}`}
-                  onClick={() => handleHouseClick(i)}
-                >
-                  {state.houses?.[i]?.length ? (
-                    <Card card={state.houses[i][state.houses[i].length - 1]} compact />
-                  ) : (
-                    <div className="game-pile-empty" />
-                  )}
-                </div>
-              ))}
+              {[0, 1, 2, 3].map((i) => {
+                const zone: DropZone = `house:${i}`;
+                const house = state.houses?.[i];
+                const topCard = house?.length ? house[house.length - 1] : null;
+                return (
+                  <div
+                    key={`h-${i}`}
+                    className={`game-pile game-house ${zoneClass(zone)}`}
+                    {...dropProps(zone)}
+                  >
+                    {topCard ? renderDraggableCard(topCard) : <div className="game-pile-empty" />}
+                  </div>
+                );
+              })}
             </div>
-            {/* Center: 2x4 foundations grid */}
+            {/* Center: 4x2 foundations */}
             <div className="game-center-2x4">
-              {state.foundations?.slice(0, 8).map((f, i) => (
-                <div
-                  key={`f-${i}`}
-                  className={`game-pile game-foundation ${selectedCard ? 'game-pile-droppable' : ''}`}
-                  onClick={() => handleFoundationClick(i)}
-                >
-                  {f?.cards?.length ? (
-                    <Card card={f.cards[f.cards.length - 1]} compact />
-                  ) : (
-                    <div className="game-pile-empty game-foundation-empty">
-                      <span>A</span>
-                    </div>
-                  )}
-                </div>
-              ))}
+              {state.foundations?.slice(0, 8).map((f, i) => {
+                const zone: DropZone = `foundation:${i}`;
+                const topCard = f?.cards?.length ? f.cards[f.cards.length - 1] : null;
+                return (
+                  <div
+                    key={`f-${i}`}
+                    className={`game-pile game-foundation ${zoneClass(zone)}`}
+                    {...dropProps(zone)}
+                  >
+                    {topCard ? (
+                      <Card card={topCard} compact />
+                    ) : (
+                      <div className="game-pile-empty game-foundation-empty">
+                        <span>A</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-            {/* Right: houses 4–7 stacked vertically */}
+            {/* Right: houses 4–7 */}
             <div className="game-houses-col">
-              {[4, 5, 6, 7].map((i) => (
-                <div
-                  key={`h-${i}`}
-                  className={`game-pile game-house ${selectedCard ? 'game-pile-droppable' : ''}`}
-                  onClick={() => handleHouseClick(i)}
-                >
-                  {state.houses?.[i]?.length ? (
-                    <Card card={state.houses[i][state.houses[i].length - 1]} compact />
-                  ) : (
-                    <div className="game-pile-empty" />
-                  )}
-                </div>
-              ))}
+              {[4, 5, 6, 7].map((i) => {
+                const zone: DropZone = `house:${i}`;
+                const house = state.houses?.[i];
+                const topCard = house?.length ? house[house.length - 1] : null;
+                return (
+                  <div
+                    key={`h-${i}`}
+                    className={`game-pile game-house ${zoneClass(zone)}`}
+                    {...dropProps(zone)}
+                  >
+                    {topCard ? renderDraggableCard(topCard) : <div className="game-pile-empty" />}
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -231,7 +340,9 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
                 <div className="game-pile-empty" />
               )}
             </div>
-            <div className="game-pile game-waste">
+            <div
+              className={`game-pile game-waste ${zoneClass('waste')}`}
+            >
               {me?.waste?.length ? (
                 <Card card={me.waste[me.waste.length - 1]} compact />
               ) : (
@@ -240,22 +351,12 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
             </div>
           </div>
           <div className="game-available-cards">
-            {me?.reserve?.length ? (
-              <Card
-                card={me.reserve[me.reserve.length - 1]}
-                compact
-                selected={selectedCard ? cardEq(selectedCard, me.reserve[me.reserve.length - 1]) : false}
-                onClick={() => handleCardClick(me.reserve[me.reserve.length - 1])}
-              />
-            ) : null}
-            {me?.staged_hand ? (
-              <Card
-                card={me.staged_hand}
-                compact
-                selected={selectedCard ? cardEq(selectedCard, me.staged_hand) : false}
-                onClick={() => handleCardClick(me.staged_hand!)}
-              />
-            ) : null}
+            {me?.reserve?.length
+              ? renderDraggableCard(me.reserve[me.reserve.length - 1])
+              : null}
+            {me?.staged_hand
+              ? renderDraggableCard(me.staged_hand)
+              : null}
           </div>
           <div className="game-counts">
             Reserve: {me?.reserve?.length ?? 0} | Hand: {me?.hand?.length ?? 0} | Waste: {me?.waste?.length ?? 0}

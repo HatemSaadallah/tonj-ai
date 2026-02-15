@@ -1,4 +1,5 @@
 import type { Card as CardType } from '../game-types';
+import type { DragEvent } from 'react';
 
 const SUIT_SYMBOLS: Record<string, string> = {
   Spades: '♠',
@@ -28,10 +29,12 @@ interface CardProps {
   faceDown?: boolean;
   compact?: boolean;
   selected?: boolean;
+  draggable?: boolean;
   onClick?: () => void;
+  onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
 }
 
-export function Card({ card, faceDown, compact, selected, onClick }: CardProps) {
+export function Card({ card, faceDown, compact, selected, draggable, onClick, onDragStart }: CardProps) {
   if (faceDown) {
     return (
       <div
@@ -48,10 +51,12 @@ export function Card({ card, faceDown, compact, selected, onClick }: CardProps) 
 
   return (
     <div
-      className={`game-card ${compact ? 'game-card-compact' : ''} ${onClick ? 'game-card-clickable' : ''} ${selected ? 'game-card-selected' : ''}`}
+      className={`game-card ${compact ? 'game-card-compact' : ''} ${onClick || draggable ? 'game-card-clickable' : ''} ${selected ? 'game-card-selected' : ''} ${draggable ? 'game-card-draggable' : ''}`}
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       data-suit={card.suit}
+      draggable={draggable}
+      onDragStart={onDragStart}
     >
       <div className="game-card-inner">
         <span className={`game-card-rank ${isRed ? 'text-red-600' : 'text-slate-800'}`}>
