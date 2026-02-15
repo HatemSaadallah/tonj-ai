@@ -50,9 +50,9 @@ impl MatchManager {
         let ai_profile = if mode == "pvai" { difficulty } else { None };
         let mut players = vec![user_id];
         let other_id = if mode == "pvai" {
-            let ai_id = uuid::Uuid::new_v4().to_string();
-            players.push(ai_id.clone());
-            ai_id
+            let ai_name = format!("AI {}", random_ai_name());
+            players.push(ai_name.clone());
+            ai_name
         } else {
             String::new()
         };
@@ -273,4 +273,26 @@ fn load_profile(name: &str) -> anyhow::Result<AiProfile> {
     let data = fs::read_to_string(format!("assets/ai_profiles/{name}.json"))?;
     let profile = serde_json::from_str::<AiProfile>(&data)?;
     Ok(profile)
+}
+
+fn random_ai_name() -> &'static str {
+    const NAMES: &[&str] = &[
+        "Sandswift",
+        "Desert Fox",
+        "Oasis",
+        "Mirage",
+        "Palmfire",
+        "Sandstorm",
+        "Qamar",
+        "Najm",
+        "Falcon",
+        "Zafir",
+        "Rihan",
+        "Aseel",
+        "Layal",
+        "Dune",
+        "Sirocco",
+    ];
+    let idx = thread_rng().gen_range(0..NAMES.len());
+    NAMES[idx]
 }

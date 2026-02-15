@@ -15,7 +15,7 @@ chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 gloo-timers = "0.3"
 js-sys = "0.3"
-leptos = { version = "0.6", features = ["ssr", "hydrate"] }
+leptos = { version = "0.6", features = ["ssr"] }
 leptos_axum = "0.6"
 leptos_meta = "0.6"
 leptos_router = "0.6"

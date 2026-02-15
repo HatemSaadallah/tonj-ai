@@ -1,4 +1,3 @@
-version: "3.9"
 services:
   mongodb:
     image: mongo:7
@@ -29,5 +28,26 @@ services:
       timeout: 5s
       retries: 5
 
+  app-dev:
+    build:
+      context: .
+      target: dev
+    restart: unless-stopped
+    env_file:
+      - .env.example
+    ports:
+      - "3001:3000"
+    volumes:
+      - ./:/app
+      - tonj-cargo-registry:/usr/local/cargo/registry
+      - tonj-cargo-git:/usr/local/cargo/git
+      - tonj-target:/app/target
+    depends_on:
+      mongodb:
+        condition: service_healthy
+
 volumes:
   mongo_data:
+  tonj-cargo-registry:
+  tonj-cargo-git:
+  tonj-target:

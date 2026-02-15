@@ -1,5 +1,5 @@
 use crate::ui::pages::{dashboard::DashboardPage, login::LoginPage, match_screen::MatchScreenPage};
-use crate::ui::theme::GLOBAL_CSS;
+use crate::ui::theme::global_css;
 use leptos::*;
 use leptos_meta::*;
 use leptos_router::*;
@@ -10,7 +10,7 @@ pub fn App() -> impl IntoView {
     view! {
         <Html lang="en" />
         <Title text="Tonj" />
-        <Style>{GLOBAL_CSS}</Style>
+        <Style>{global_css()}</Style>
         <div class="bg-slate-900 text-white min-h-screen hero">
             <Router>
                 <main class="max-w-6xl mx-auto p-6">
