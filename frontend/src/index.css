@@ -145,10 +145,15 @@ select, input { color: #f8fafc; background: #0f172a; }
   flex-direction: column;
   gap: 0.35rem;
 }
+.game-houses-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
 .game-center-2x4 {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  grid-template-rows: repeat(2, auto);
+  grid-template-columns: repeat(2, 1fr);
+  grid-template-rows: repeat(4, auto);
   gap: 0.5rem;
 }
 .game-foundations { display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap; }

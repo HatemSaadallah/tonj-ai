@@ -159,12 +159,28 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
           </div>
         </div>
 
-        {/* Center: foundations (4 left + 4 right), houses 2x4 in middle */}
+        {/* Center: houses (4 left + 4 right), foundations 2x4 in middle */}
         <div className="game-center">
           <div className="game-center-layout">
-            {/* Left: foundations 0–3 stacked vertically */}
-            <div className="game-foundations-col">
-              {state.foundations?.slice(0, 4).map((f, i) => (
+            {/* Left: houses 0–3 stacked vertically */}
+            <div className="game-houses-col">
+              {[0, 1, 2, 3].map((i) => (
+                <div
+                  key={`h-${i}`}
+                  className={`game-pile game-house ${selectedCard ? 'game-pile-droppable' : ''}`}
+                  onClick={() => handleHouseClick(i)}
+                >
+                  {state.houses?.[i]?.length ? (
+                    <Card card={state.houses[i][state.houses[i].length - 1]} compact />
+                  ) : (
+                    <div className="game-pile-empty" />
+                  )}
+                </div>
+              ))}
+            </div>
+            {/* Center: 2x4 foundations grid */}
+            <div className="game-center-2x4">
+              {state.foundations?.slice(0, 8).map((f, i) => (
                 <div
                   key={`f-${i}`}
                   className={`game-pile game-foundation ${selectedCard ? 'game-pile-droppable' : ''}`}
@@ -180,9 +196,9 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
                 </div>
               ))}
             </div>
-            {/* Center: 2x4 houses grid */}
-            <div className="game-center-2x4">
-              {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+            {/* Right: houses 4–7 stacked vertically */}
+            <div className="game-houses-col">
+              {[4, 5, 6, 7].map((i) => (
                 <div
                   key={`h-${i}`}
                   className={`game-pile game-house ${selectedCard ? 'game-pile-droppable' : ''}`}
@@ -192,24 +208,6 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
                     <Card card={state.houses[i][state.houses[i].length - 1]} compact />
                   ) : (
                     <div className="game-pile-empty" />
-                  )}
-                </div>
-              ))}
-            </div>
-            {/* Right: foundations 4–7 stacked vertically */}
-            <div className="game-foundations-col">
-              {state.foundations?.slice(4, 8).map((f, i) => (
-                <div
-                  key={`f-${i + 4}`}
-                  className={`game-pile game-foundation ${selectedCard ? 'game-pile-droppable' : ''}`}
-                  onClick={() => handleFoundationClick(i + 4)}
-                >
-                  {f?.cards?.length ? (
-                    <Card card={f.cards[f.cards.length - 1]} compact />
-                  ) : (
-                    <div className="game-pile-empty game-foundation-empty">
-                      <span>A</span>
-                    </div>
                   )}
                 </div>
               ))}
