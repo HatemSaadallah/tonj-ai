@@ -1,4 +1,4 @@
-use crate::rules::{GameState, Move};
+use crate::domain::rules::{GameState, Move, ZoneTarget};
 use rand::seq::SliceRandom;
 use rand::thread_rng;
 use rand::Rng;
@@ -69,8 +69,8 @@ impl Bot for HeuristicBot {
         }
         moves.sort_by_key(|mv| match mv {
             Move::Play { target, .. } => match target {
-                crate::rules::ZoneTarget::Foundation { .. } => 3,
-                crate::rules::ZoneTarget::House { .. } => 2,
+                ZoneTarget::Foundation { .. } => 3,
+                ZoneTarget::House { .. } => 2,
                 _ => 1,
             },
             Move::DiscardToFire { .. } => 1,

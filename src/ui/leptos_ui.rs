@@ -1,4 +1,4 @@
-use crate::rules::{GameEvent, GameState};
+use crate::domain::rules::GameState;
 use leptos::*;
 use leptos_meta::*;
 use leptos_router::*;
@@ -15,6 +15,58 @@ pub fn App() -> impl IntoView {
     view! {
         <Html lang="en" />
         <Title text="Tonj" />
+        <Style>
+            {r#"
+            :root { color-scheme: dark; }
+            body { margin: 0; font-family: system-ui, -apple-system, sans-serif; }
+            .bg-slate-900 { background: #0f172a; }
+            .bg-slate-800\/60 { background: rgba(30, 41, 59, 0.6); }
+            .text-white { color: #f8fafc; }
+            .text-slate-300 { color: #cbd5f5; }
+            .text-slate-400 { color: #94a3b8; }
+            .text-slate-200 { color: #e2e8f0; }
+            .text-xs { font-size: 0.75rem; }
+            .text-sm { font-size: 0.875rem; }
+            .text-lg { font-size: 1.125rem; }
+            .text-xl { font-size: 1.25rem; }
+            .text-2xl { font-size: 1.5rem; }
+            .text-3xl { font-size: 1.875rem; }
+            .font-semibold { font-weight: 600; }
+            .font-bold { font-weight: 700; }
+            .min-h-screen { min-height: 100vh; }
+            .max-w-6xl { max-width: 72rem; }
+            .mx-auto { margin-left: auto; margin-right: auto; }
+            .p-6 { padding: 1.5rem; }
+            .p-4 { padding: 1rem; }
+            .p-3 { padding: 0.75rem; }
+            .p-2 { padding: 0.5rem; }
+            .mt-2 { margin-top: 0.5rem; }
+            .space-y-4 > * + * { margin-top: 1rem; }
+            .space-y-3 > * + * { margin-top: 0.75rem; }
+            .space-y-2 > * + * { margin-top: 0.5rem; }
+            .grid { display: grid; }
+            .grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .gap-2 { gap: 0.5rem; }
+            .gap-4 { gap: 1rem; }
+            .flex { display: flex; }
+            .flex-col { flex-direction: column; }
+            .flex-wrap { flex-wrap: wrap; }
+            .rounded { border-radius: 0.375rem; }
+            .rounded-lg { border-radius: 0.5rem; }
+            .border { border: 1px solid rgba(51, 65, 85, 0.6); }
+            .border-slate-700 { border-color: rgba(51, 65, 85, 0.9); }
+            .bg-emerald-600 { background: #059669; color: white; }
+            .bg-sky-600 { background: #0284c7; color: white; }
+            .bg-rose-600 { background: #e11d48; color: white; }
+            .bg-slate-700 { background: #334155; color: white; }
+            .bg-amber-500\/20 { background: rgba(245, 158, 11, 0.2); }
+            .border-amber-500 { border-color: #f59e0b; }
+            .text-center { text-align: center; }
+            .w-full { width: 100%; }
+            button { border: none; cursor: pointer; }
+            select, input { color: #f8fafc; }
+            "#}
+        </Style>
         <div class="bg-slate-900 text-white min-h-screen">
             <Router>
                 <main class="max-w-6xl mx-auto p-6">
@@ -99,11 +151,11 @@ fn Dashboard() -> impl IntoView {
                         <button
                             class="rounded bg-emerald-600 px-4 py-2 text-sm font-semibold"
                             on:click=move |_| {
-                                let mode = create_mode.get_untracked();
-                                let difficulty = create_difficulty.get_untracked();
-                                let guest = guest_id.get_untracked();
                                 #[cfg(target_arch = "wasm32")]
                                 {
+                                    let mode = create_mode.get_untracked();
+                                    let difficulty = create_difficulty.get_untracked();
+                                    let guest = guest_id.get_untracked();
                                     create_match(mode, difficulty, guest, status.clone());
                                 }
                             }
@@ -123,10 +175,10 @@ fn Dashboard() -> impl IntoView {
                         <button
                             class="rounded bg-sky-600 px-4 py-2 text-sm font-semibold"
                             on:click=move |_| {
-                                let code = invite_code.get_untracked();
-                                let guest = guest_id.get_untracked();
                                 #[cfg(target_arch = "wasm32")]
                                 {
+                                    let code = invite_code.get_untracked();
+                                    let guest = guest_id.get_untracked();
                                     join_match(code, guest, status.clone());
                                 }
                             }
@@ -149,9 +201,12 @@ fn MatchScreen() -> impl IntoView {
     let tonj_overlay = create_rw_signal(false);
     let guest_id = create_rw_signal::<Option<String>>(None);
     let ws_ref = create_rw_signal::<Option<WsHandle>>(None);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = &guest_id;
 
     #[cfg(target_arch = "wasm32")]
     {
+        use crate::domain::rules::GameEvent;
         use gloo_timers::callback::Timeout;
         use js_sys::Date;
         use std::rc::Rc;
@@ -175,7 +230,7 @@ fn MatchScreen() -> impl IntoView {
             let tonj_overlay = tonj_overlay.clone();
             let reconnect_delay = reconnect_delay.clone();
             let reconnect_tick = reconnect_tick.clone();
-                let ws_ref = ws_ref.clone();
+            let ws_ref = ws_ref.clone();
             let guest_id = guest_id.clone();
             move || {
                 let id = match_id();
@@ -290,7 +345,7 @@ fn MatchScreen() -> impl IntoView {
                 fallback=move || view! { <p>"Waiting for match state..."</p> }
             >
                 {move || match game_state.get() {
-                    Some(state) => render_match(state),
+                    Some(state) => render_match(state).into_view(),
                     None => view! { <></> }.into_view(),
                 }}
             </Show>
@@ -360,7 +415,7 @@ fn render_match(state: GameState) -> impl IntoView {
 }
 
 #[component]
-fn Zone(label: &'static str, cards: Vec<crate::rules::Card>) -> impl IntoView {
+fn Zone(label: &'static str, cards: Vec<crate::domain::rules::Card>) -> impl IntoView {
     view! {
         <div>
             <h3 class="text-sm text-slate-300">{label}</h3>
@@ -380,7 +435,7 @@ fn Zone(label: &'static str, cards: Vec<crate::rules::Card>) -> impl IntoView {
 }
 
 #[component]
-fn Houses(houses: [Vec<crate::rules::Card>; 4]) -> impl IntoView {
+fn Houses(houses: [Vec<crate::domain::rules::Card>; 4]) -> impl IntoView {
     let houses = houses.into_iter().enumerate().collect::<Vec<_>>();
     view! {
         <div>
@@ -409,7 +464,7 @@ fn Houses(houses: [Vec<crate::rules::Card>; 4]) -> impl IntoView {
 }
 
 #[component]
-fn Foundations(foundations: Vec<crate::rules::Foundation>) -> impl IntoView {
+fn Foundations(foundations: Vec<crate::domain::rules::Foundation>) -> impl IntoView {
     let items = foundations.into_iter().enumerate().collect::<Vec<_>>();
     view! {
         <div class="rounded-lg border border-slate-700 p-4">
@@ -431,7 +486,7 @@ fn Foundations(foundations: Vec<crate::rules::Foundation>) -> impl IntoView {
 }
 
 #[component]
-fn LegalMoves(moves: Vec<crate::rules::Move>) -> impl IntoView {
+fn LegalMoves(moves: Vec<crate::domain::rules::Move>) -> impl IntoView {
     view! {
         <div class="rounded-lg border border-slate-700 p-4">
             <h3 class="text-sm text-slate-300">"Legal Moves (turn player)"</h3>
@@ -460,7 +515,7 @@ impl ClientWsMessage {
     fn draw() -> Self {
         Self {
             kind: "play_move".to_string(),
-            payload: serde_json::to_value(crate::rules::Move::Draw).unwrap_or_default(),
+            payload: serde_json::to_value(crate::domain::rules::Move::Draw).unwrap_or_default(),
         }
     }
 
@@ -512,7 +567,12 @@ fn ensure_guest(guest_id: RwSignal<Option<String>>) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn create_match(mode: String, difficulty: String, guest_id: Option<String>, status: RwSignal<Option<String>>) {
+fn create_match(
+    mode: String,
+    difficulty: String,
+    guest_id: Option<String>,
+    status: RwSignal<Option<String>>,
+) {
     let window = web_sys::window().unwrap();
     let origin = window.location().origin().unwrap_or_default();
     let url = format!("{}/api/matches", origin);

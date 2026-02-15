@@ -1,5 +1,5 @@
-use crate::db::{parse_session_cookie, session_cookie_value};
-use crate::models::{AppState, AuthRequest, UserId};
+use crate::app::state::{AppState, AuthRequest, UserId};
+use crate::infra::db::{parse_session_cookie, session_cookie_value};
 use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -109,7 +109,7 @@ pub async fn logout(
             let _ = state.db.delete_session(&session_id).await;
         }
     }
-    let mut jar = jar.remove(Cookie::from("tonj_session"));
+    let jar = jar.remove(Cookie::from("tonj_session"));
     Ok((jar, StatusCode::NO_CONTENT).into_response())
 }
 
@@ -141,7 +141,7 @@ pub async fn me(
 }
 
 pub async fn ensure_guest(
-    State(state): State<AppState>,
+    State(_state): State<AppState>,
     jar: CookieJar,
     mut req: Request,
     next: axum::middleware::Next,
@@ -159,7 +159,7 @@ pub async fn ensure_guest(
 
     req.headers_mut().insert(
         header::HeaderName::from_static("x-user-id"),
-        HeaderValue::from_str(&guest_id.to_string()).unwrap(),
+        HeaderValue::from_str(&guest_id).unwrap(),
     );
     req.extensions_mut().insert(UserId(guest_id));
     Ok(next.run(req).await)
@@ -183,10 +183,10 @@ pub fn build_guest_cookie(state: &AppState, guest_id: String) -> Cookie<'static>
     cookie
 }
 
-impl crate::models::RateLimiter {
+impl crate::app::state::RateLimiter {
     pub fn allow(&mut self, key: String) -> bool {
         let now = Utc::now();
-        let bucket = self.buckets.entry(key).or_insert(crate::models::TokenBucket {
+        let bucket = self.buckets.entry(key).or_insert(crate::app::state::TokenBucket {
             tokens: self.capacity,
             last_refill: now,
         });

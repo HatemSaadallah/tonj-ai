@@ -75,14 +75,34 @@ Rules are implemented in `crates/core_rules` with configurable knobs:
 ## Project Structure
 ```
 src/
-  rules.rs        (game state machine + rules + tests)
-  ai.rs           (bots + ISMCTS)
-  auth.rs         (optional auth + guest mode)
-  db.rs           (MongoDB layer)
-  match_manager.rs
-  ws.rs
-  routes.rs
-  leptos_ui.rs
+  domain/
+    rules.rs        (game state machine + rules + tests)
+  ai/
+    bots.rs         (heuristic + ISMCTS bots)
+  app/
+    state.rs        (config, app state, API DTOs)
+    auth.rs         (optional auth + guest mode)
+    routes.rs       (REST endpoints)
+    match_manager.rs (match actor + persistence)
+    ws.rs           (WebSocket handlers)
+  infra/
+    db.rs           (MongoDB access)
+    models.rs       (DB models)
+  ui/
+    leptos_ui.rs    (Leptos pages + WS client)
+```
+
+### Layering Guidelines
+- `domain/`: pure game logic; no IO, no DB, no web dependencies.
+- `ai/`: AI strategies that operate only on domain state.
+- `app/`: HTTP/WS handlers, orchestration, and app state.
+- `infra/`: database access and persistence models.
+- `ui/`: Leptos views and browser-only WebSocket client.
+
+Keep dependencies one-way (UI -> app/domain, app -> domain/infra, infra -> none).
+Avoid importing `app` or `infra` from `domain` or `ai`.
+
+```
 assets/
   ai_profiles/
 ```

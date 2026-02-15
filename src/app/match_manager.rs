@@ -1,7 +1,8 @@
-use crate::ai::{AiProfile, Bot, HeuristicBot, IsmctsBot};
-use crate::db::MongoRepo;
-use crate::models::{MatchDocument, WsServerMessage};
-use crate::rules::{GameState, Move, RulesConfig};
+use crate::ai::bots::{AiProfile, Bot, HeuristicBot, IsmctsBot};
+use crate::app::state::WsServerMessage;
+use crate::domain::rules::{GameState, Move, RulesConfig};
+use crate::infra::db::MongoRepo;
+use crate::infra::models::MatchDocument;
 use chrono::Utc;
 use rand::distributions::Alphanumeric;
 use rand::{thread_rng, Rng};
@@ -55,11 +56,7 @@ impl MatchManager {
         } else {
             String::new()
         };
-        let game = GameState::new(
-            &players[0].to_string(),
-            &other_id.to_string(),
-            RulesConfig::default(),
-        );
+        let game = GameState::new(&players[0], &other_id, RulesConfig::default());
         let doc = MatchDocument {
             _id: uuid::Uuid::new_v4().to_string(),
             status: if mode == "pvai" {
@@ -101,7 +98,7 @@ impl MatchManager {
                     GameState::new("p1", "p2", RulesConfig::default())
                 });
             if state.players[1].id.is_empty() {
-                state.players[1].id = user_id.clone();
+                state.players[1].id = user_id;
                 doc.state_json = serde_json::to_string(&state)?;
             }
             self.repo.save_match(&doc).await?;
@@ -155,6 +152,7 @@ impl MatchManager {
         let (tx, mut rx) = mpsc::channel::<MatchCommand>(64);
         let (events, _) = broadcast::channel::<WsServerMessage>(128);
         let repo = self.repo.clone();
+        let match_id = doc._id.clone();
         let handle = MatchHandle {
             tx,
             events: events.clone(),
@@ -162,7 +160,7 @@ impl MatchManager {
         self.matches
             .write()
             .await
-            .insert(doc._id, handle.clone());
+            .insert(match_id.clone(), handle.clone());
 
         tokio::spawn(async move {
             let mut state: GameState =
@@ -232,7 +230,7 @@ impl MatchManager {
                                 }
                             }
                             let _ = repo.save_match(&MatchDocument {
-                                _id: doc._id,
+                                _id: match_id.clone(),
                                 status: if players.len() == 2 {
                                     "active".to_string()
                                 } else {
@@ -242,7 +240,7 @@ impl MatchManager {
                                 invite_code: doc.invite_code.clone(),
                                 state_json: serde_json::to_string(&state).unwrap_or_default(),
                                 updated_at: Utc::now(),
-                                winner: doc.winner,
+                                winner: doc.winner.clone(),
                                 mode: doc.mode.clone(),
                                 ai_profile: doc.ai_profile.clone(),
                             })

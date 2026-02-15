@@ -1,5 +1,5 @@
-use crate::db::MongoRepo;
-use crate::match_manager::MatchManager;
+use crate::infra::db::MongoRepo;
+use crate::app::match_manager::MatchManager;
 use chrono::{DateTime, Utc};
 use leptos::LeptosOptions;
 use serde::{Deserialize, Serialize};
@@ -33,14 +33,11 @@ impl AppState {
     }
 }
 
-impl axum::extract::FromRef<AppState> for leptos::LeptosOptions {
+impl axum::extract::FromRef<AppState> for LeptosOptions {
     fn from_ref(state: &AppState) -> Self {
         state.leptos_options.clone()
     }
 }
-
-#[derive(Debug, Clone)]
-pub struct UserId(pub String);
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -66,34 +63,6 @@ impl AppConfig {
                 .unwrap_or(false),
         })
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct User {
-    pub _id: String,
-    pub email: String,
-    pub password_hash: String,
-    pub created_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Session {
-    pub _id: String,
-    pub user_id: String,
-    pub expires_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MatchDocument {
-    pub _id: String,
-    pub status: String,
-    pub players: Vec<String>,
-    pub invite_code: String,
-    pub state_json: String,
-    pub updated_at: DateTime<Utc>,
-    pub winner: Option<String>,
-    pub mode: String,
-    pub ai_profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,3 +128,6 @@ impl Default for RateLimiter {
         }
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct UserId(pub String);

@@ -1,6 +1,6 @@
-use crate::auth;
-use crate::models::{AppState, CreateMatchRequest, JoinMatchRequest, MatchMetadata, UserId};
-use axum::extract::{Extension, Path, Query, State};
+use crate::app::auth;
+use crate::app::state::{AppState, CreateMatchRequest, JoinMatchRequest, MatchMetadata, UserId};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{middleware, response::IntoResponse, Json, Router};
@@ -53,18 +53,18 @@ async fn guest(
     let guest_id = query
         .guest_id
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let jar = jar.add(auth::build_guest_cookie(&state, guest_id));
+    let jar = jar.add(auth::build_guest_cookie(&state, guest_id.clone()));
     Ok((jar, Json(json!({ "guest_id": guest_id }))).into_response())
 }
 
 async fn create_match(
     State(state): State<AppState>,
+    axum::Extension(UserId(user_id)): axum::Extension<UserId>,
     Json(payload): Json<CreateMatchRequest>,
-    Extension(user_id): Extension<UserId>,
 ) -> Result<Json<MatchMetadata>, StatusCode> {
     let match_doc = state
         .matches
-        .create_match(user_id.0, payload.mode, payload.difficulty)
+        .create_match(user_id, payload.mode, payload.difficulty)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(MatchMetadata {
@@ -81,12 +81,12 @@ async fn create_match(
 
 async fn join_match(
     State(state): State<AppState>,
+    axum::Extension(UserId(user_id)): axum::Extension<UserId>,
     Json(payload): Json<JoinMatchRequest>,
-    Extension(user_id): Extension<UserId>,
 ) -> Result<Json<MatchMetadata>, StatusCode> {
     let match_doc = state
         .matches
-        .join_match(user_id.0, &payload.invite_code)
+        .join_match(user_id, &payload.invite_code)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(MatchMetadata {
@@ -104,7 +104,7 @@ async fn join_match(
 async fn get_match(
     State(state): State<AppState>,
     Path(match_id): Path<String>,
-    Extension(_user_id): Extension<UserId>,
+    axum::Extension(UserId(_user_id)): axum::Extension<UserId>,
 ) -> Result<Json<MatchMetadata>, StatusCode> {
     let match_doc = state
         .matches

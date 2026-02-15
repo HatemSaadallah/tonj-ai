@@ -1,4 +1,5 @@
-use crate::models::{AppConfig, MatchDocument, Session, User};
+use crate::infra::models::{MatchDocument, Session, User};
+use crate::app::state::AppConfig;
 use chrono::{Duration, Utc};
 use futures::TryStreamExt;
 use mongodb::bson::doc;
@@ -97,10 +98,7 @@ impl MongoRepo {
         &self,
         user_id: &str,
     ) -> anyhow::Result<Vec<MatchDocument>> {
-        let mut cursor = self
-            .matches
-            .find(doc! { "players": user_id }, None)
-            .await?;
+        let mut cursor = self.matches.find(doc! { "players": user_id }, None).await?;
         let mut out = Vec::new();
         while let Some(doc) = cursor.try_next().await? {
             out.push(doc);

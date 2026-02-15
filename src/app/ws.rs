@@ -1,6 +1,6 @@
-use crate::match_manager::MatchCommand;
-use crate::models::{AppState, WsClientMessage, WsServerMessage};
-use crate::rules::{Card, Move, ZoneTarget};
+use crate::app::match_manager::MatchCommand;
+use crate::app::state::{AppState, WsClientMessage, WsServerMessage};
+use crate::domain::rules::{Card, Move, ZoneTarget};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -42,14 +42,16 @@ async fn ws_handler(
 async fn handle_socket(
     socket: axum::extract::ws::WebSocket,
     user_id: String,
-    handle: crate::match_manager::MatchHandle,
+    handle: crate::app::match_manager::MatchHandle,
 ) {
     let (mut sender, mut receiver) = socket.split();
     let mut events = handle.events.subscribe();
 
     let _ = handle
         .tx
-        .send(MatchCommand::Join { user_id })
+        .send(MatchCommand::Join {
+            user_id: user_id.clone(),
+        })
         .await;
 
     let (state_tx, state_rx) = oneshot::channel();
@@ -84,7 +86,7 @@ async fn handle_socket(
             Some(msg) = receiver.next() => {
                 if let Ok(axum::extract::ws::Message::Text(text)) = msg {
                     if let Ok(client_msg) = serde_json::from_str::<WsClientMessage>(&text) {
-                        handle_client_message(user_id, client_msg, &handle).await;
+                        handle_client_message(user_id.clone(), client_msg, &handle).await;
                     }
                 } else if msg.is_err() {
                     break;
@@ -103,7 +105,7 @@ async fn handle_socket(
 async fn handle_client_message(
     user_id: String,
     msg: WsClientMessage,
-    handle: &crate::match_manager::MatchHandle,
+    handle: &crate::app::match_manager::MatchHandle,
 ) {
     match msg.kind.as_str() {
         "play_move" => {
