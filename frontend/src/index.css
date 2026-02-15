@@ -119,6 +119,11 @@ select, input { color: #f8fafc; background: #0f172a; }
 .game-stock-clickable { cursor: pointer; }
 .game-stock-clickable:hover .game-card { filter: brightness(1.1); }
 .game-houses-row { display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap; margin-bottom: 0.5rem; }
+.game-houses-8 { gap: 0.35rem; }
+.game-foundations-8 { gap: 0.35rem; }
+.game-piles-row { display: flex; gap: 0.5rem; justify-content: center; margin-bottom: 0.25rem; }
+.game-available-cards { display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap; margin: 0.5rem 0; }
+.game-counts { font-size: 0.7rem; color: rgba(255,255,255,0.6); margin-bottom: 0.25rem; }
 .game-fire-row { display: flex; justify-content: center; margin-bottom: 0.5rem; }
 .game-hand-count { font-size: 0.75rem; color: rgba(255,255,255,0.6); }
 .game-hand {

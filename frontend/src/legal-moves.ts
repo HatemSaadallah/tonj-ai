@@ -1,4 +1,5 @@
 import type { Card, GameState } from './game-types';
+
 const RANK_ORDER: Record<string, number> = {
   Ace: 1,
   Two: 2,
@@ -22,58 +23,43 @@ const SUIT_COLOR: Record<string, string> = {
   Hearts: 'red',
 };
 
-export function canDraw(state: GameState, playerIndex: number): boolean {
-  if (state.status !== 'InProgress' || state.turn_player !== playerIndex || state.phase !== 'Draw') {
+export function canDrawFromHand(state: GameState, playerIndex: number): boolean {
+  if (state.status !== 'InProgress' || state.turn_player !== playerIndex) {
     return false;
   }
   const p = state.players[playerIndex];
-  return p && p.stock.length > 0;
+  return (
+    !p.staged_hand &&
+    (p.hand.length > 0 || (p.waste.length > 0 && p.hand.length === 0))
+  );
 }
 
 export function canDiscard(state: GameState, playerIndex: number): boolean {
-  if (state.status !== 'InProgress' || state.turn_player !== playerIndex || state.phase === 'Draw') {
+  if (state.status !== 'InProgress' || state.turn_player !== playerIndex) {
     return false;
   }
   const p = state.players[playerIndex];
-  return p && p.hand.length > 0;
+  return !!p.staged_hand;
 }
 
 function canPlayToFoundation(
   state: GameState,
-  playerIndex: number,
   card: Card,
   foundationIndex: number
 ): boolean {
   const f = state.foundations[foundationIndex];
   if (!f) return false;
 
-  if (!state.config.allow_cross_deck_foundations && card.deck_id !== playerIndex) {
-    return false;
-  }
-
   if (f.cards.length === 0) {
     return card.rank === 'Ace';
   }
-
-  if (state.config.foundations_by_suit && f.suit && f.suit !== card.suit) {
-    return false;
-  }
-
   const top = f.cards[f.cards.length - 1];
-  return RANK_ORDER[card.rank] === RANK_ORDER[top.rank] + 1;
+  return f.suit === card.suit && RANK_ORDER[card.rank] === RANK_ORDER[top.rank] + 1;
 }
 
-function canPlayToHouse(state: GameState, playerIndex: number, card: Card, houseIndex: number): boolean {
-  if (!state.config.allow_cross_deck_houses && card.deck_id !== playerIndex) {
-    return false;
-  }
-
-  const house = state.players[playerIndex]?.houses[houseIndex];
-  if (!house) return false;
-
-  if (house.length === 0) {
-    return card.rank === 'King';
-  }
+function canPlayToHouse(state: GameState, card: Card, houseIndex: number): boolean {
+  const house = state.houses[houseIndex];
+  if (!house || house.length === 0) return true;
 
   const top = house[house.length - 1];
   return (
@@ -82,10 +68,36 @@ function canPlayToHouse(state: GameState, playerIndex: number, card: Card, house
   );
 }
 
+function rankAdjacent(a: string, b: string): boolean {
+  return Math.abs(RANK_ORDER[a] - RANK_ORDER[b]) === 1;
+}
+
+function canLoadOpponentReserve(
+  state: GameState,
+  card: Card,
+  oppIndex: number
+): boolean {
+  const opp = state.players[oppIndex]?.reserve;
+  if (!opp?.length) return false;
+  const top = opp[opp.length - 1];
+  return top.suit === card.suit && rankAdjacent(top.rank, card.rank);
+}
+
+function canLoadOpponentWaste(
+  state: GameState,
+  card: Card,
+  oppIndex: number
+): boolean {
+  const opp = state.players[oppIndex]?.waste;
+  if (!opp?.length) return false;
+  const top = opp[opp.length - 1];
+  return top.suit === card.suit && rankAdjacent(top.rank, card.rank);
+}
+
 export interface LegalMove {
   type: 'draw' | 'play' | 'discard' | 'tonj';
   card?: Card;
-  target?: { type: 'foundation'; index: number } | { type: 'house'; index: number };
+  target?: { type: 'foundation'; index: number } | { type: 'house'; index: number } | { type: 'opponentReserve' | 'opponentWaste'; player: number };
 }
 
 export function getLegalMoves(state: GameState, playerIndex: number): LegalMove[] {
@@ -94,63 +106,58 @@ export function getLegalMoves(state: GameState, playerIndex: number): LegalMove[
   if (state.status !== 'InProgress') return moves;
 
   const isMyTurn = state.turn_player === playerIndex;
-  const isTonj = !isMyTurn && state.phase !== 'Draw';
+  const isTonj = !isMyTurn;
+  const oppIndex = 1 - playerIndex;
 
-  if (isMyTurn) {
-    if (state.phase === 'Draw' && canDraw(state, playerIndex)) {
-      moves.push({ type: 'draw' });
+  const availableCards: Card[] = [];
+  state.houses.forEach((h) => {
+    if (h.length) availableCards.push(h[h.length - 1]);
+  });
+  const me = state.players[playerIndex];
+  if (me?.reserve?.length) availableCards.push(me.reserve[me.reserve.length - 1]);
+  if (me?.staged_hand) availableCards.push(me.staged_hand);
+
+  for (const card of availableCards) {
+    for (let i = 0; i < (state.foundations?.length || 0); i++) {
+      if (canPlayToFoundation(state, card, i)) {
+        moves.push({
+          type: isTonj ? 'tonj' : 'play',
+          card,
+          target: { type: 'foundation', index: i },
+        });
+      }
     }
-
-    if (state.phase === 'Play' || state.phase === 'Discard') {
-      const me = state.players[playerIndex];
-      for (const card of me.hand) {
-        for (let i = 0; i < state.foundations.length; i++) {
-          if (canPlayToFoundation(state, playerIndex, card, i)) {
-            moves.push({
-              type: 'play',
-              card,
-              target: { type: 'foundation', index: i },
-            });
-          }
-        }
-        for (let i = 0; i < 4; i++) {
-          if (canPlayToHouse(state, playerIndex, card, i)) {
-            moves.push({
-              type: 'play',
-              card,
-              target: { type: 'house', index: i },
-            });
-          }
-        }
+    for (let i = 0; i < (state.houses?.length || 0); i++) {
+      if (canPlayToHouse(state, card, i)) {
+        moves.push({
+          type: isTonj ? 'tonj' : 'play',
+          card,
+          target: { type: 'house', index: i },
+        });
       }
-      if (canDiscard(state, playerIndex)) {
-        moves.push({ type: 'discard', card: me.hand[0] });
-      }
+    }
+    if (canLoadOpponentReserve(state, card, oppIndex)) {
+      moves.push({
+        type: isTonj ? 'tonj' : 'play',
+        card,
+        target: { type: 'opponentReserve', player: oppIndex },
+      });
+    }
+    if (canLoadOpponentWaste(state, card, oppIndex)) {
+      moves.push({
+        type: isTonj ? 'tonj' : 'play',
+        card,
+        target: { type: 'opponentWaste', player: oppIndex },
+      });
     }
   }
 
-  if (isTonj) {
-    const me = state.players[playerIndex];
-    for (const card of me.hand) {
-      for (let i = 0; i < state.foundations.length; i++) {
-        if (canPlayToFoundation(state, playerIndex, card, i)) {
-          moves.push({
-            type: 'tonj',
-            card,
-            target: { type: 'foundation', index: i },
-          });
-        }
-      }
-      for (let i = 0; i < 4; i++) {
-        if (canPlayToHouse(state, playerIndex, card, i)) {
-          moves.push({
-            type: 'tonj',
-            card,
-            target: { type: 'house', index: i },
-          });
-        }
-      }
-    }
+  if (isMyTurn && canDiscard(state, playerIndex) && me?.staged_hand) {
+    moves.push({ type: 'discard', card: me.staged_hand });
+  }
+
+  if (isMyTurn && canDrawFromHand(state, playerIndex)) {
+    moves.push({ type: 'draw' });
   }
 
   return moves;

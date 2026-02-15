@@ -69,13 +69,13 @@ impl Bot for HeuristicBot {
         }
         moves.sort_by_key(|mv| match mv {
             Move::Play { target, .. } => match target {
-                ZoneTarget::Foundation { .. } => 3,
-                ZoneTarget::House { .. } => 2,
-                _ => 1,
+                ZoneTarget::Foundation { .. } => 4,
+                ZoneTarget::House { .. } => 3,
+                ZoneTarget::OpponentReserve { .. } | ZoneTarget::OpponentWaste { .. } => 2,
             },
-            Move::DiscardToFire { .. } => 1,
-            Move::Draw => 0,
-            Move::TonjInterrupt { .. } => 4,
+            Move::DiscardToWaste { .. } => 1,
+            Move::DrawFromHand => 0,
+            Move::TonjInterrupt { .. } => 5,
             Move::Resign => -1,
         });
         moves.last().cloned()
@@ -134,14 +134,8 @@ fn rollout(state: &mut GameState, player: usize, depth: usize) -> f64 {
 fn evaluate_state(state: &GameState, player: usize) -> f64 {
     let me = &state.players[player];
     let opp = &state.players[1 - player];
-    let me_score = me.houses.iter().map(|h| h.len()).sum::<usize>() as f64
-        + state
-            .foundations
-            .iter()
-            .map(|f| f.cards.len())
-            .sum::<usize>() as f64
-        - me.fire.len() as f64;
-    let opp_score = opp.houses.iter().map(|h| h.len()).sum::<usize>() as f64
-        - opp.fire.len() as f64;
-    me_score - opp_score
+    let foundation_cards: usize = state.foundations.iter().map(|f| f.cards.len()).sum();
+    let my_remaining = me.reserve.len() + me.hand.len() + me.waste.len();
+    let opp_remaining = opp.reserve.len() + opp.hand.len() + opp.waste.len();
+    (opp_remaining as f64) - (my_remaining as f64) + foundation_cards as f64 * 0.1
 }

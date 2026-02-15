@@ -1,8 +1,21 @@
 import { useState } from 'react';
 import type { Card as CardType, GameState } from '../game-types';
 import { Card } from './Card';
-import { moveDraw, moveDiscardToFire, movePlay, moveTonjInterrupt, zoneFoundation, zoneHouse } from '../moves';
-import { canDraw, canDiscard, getLegalMoves } from '../legal-moves';
+import {
+  moveDrawFromHand,
+  moveDiscardToWaste,
+  movePlay,
+  moveTonjInterrupt,
+  zoneFoundation,
+  zoneHouse,
+  zoneOpponentReserve,
+  zoneOpponentWaste,
+} from '../moves';
+import {
+  canDrawFromHand,
+  canDiscard,
+  getLegalMoves,
+} from '../legal-moves';
 
 interface GameBoardProps {
   state: GameState;
@@ -23,19 +36,33 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   const me = state.players[myIndex];
   const opponent = state.players[1 - myIndex];
   const isMyTurn = state.turn_player === myIndex;
-  const canIDraw = canDraw(state, myIndex);
+  const canIDraw = canDrawFromHand(state, myIndex);
   const canIDiscard = canDiscard(state, myIndex);
 
   const findPlayForCard = (card: CardType) =>
-    legalMoves.find((m) => (m.type === 'play' || m.type === 'tonj') && m.card && cardEq(m.card, card));
+    legalMoves.find(
+      (m) =>
+        (m.type === 'play' || m.type === 'tonj') &&
+        m.card &&
+        cardEq(m.card, card)
+    );
+
+  const toZoneTarget = (
+    t:
+      | { type: 'foundation'; index: number }
+      | { type: 'house'; index: number }
+      | { type: 'opponentReserve' | 'opponentWaste'; player: number }
+  ) => {
+    if (t.type === 'foundation') return zoneFoundation(t.index);
+    if (t.type === 'house') return zoneHouse(t.index);
+    if (t.type === 'opponentReserve') return zoneOpponentReserve(t.player);
+    return zoneOpponentWaste(t.player);
+  };
 
   const handleCardClick = (card: CardType) => {
     const play = findPlayForCard(card);
     if (play?.target) {
-      const target =
-        play.target.type === 'foundation'
-          ? zoneFoundation(play.target.index)
-          : zoneHouse(myIndex, play.target.index);
+      const target = toZoneTarget(play.target);
       if (play.type === 'tonj') {
         onMove(moveTonjInterrupt(card, target));
       } else {
@@ -43,7 +70,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
       }
       setSelectedCard(null);
     } else if (play?.type === 'discard' && play.card && cardEq(play.card, card)) {
-      onMove(moveDiscardToFire(card));
+      onMove(moveDiscardToWaste(card));
       setSelectedCard(null);
     } else {
       setSelectedCard(selectedCard && cardEq(selectedCard, card) ? null : card);
@@ -60,8 +87,8 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
         m.target?.type === 'foundation' &&
         m.target.index === index
     );
-    if (play) {
-      const target = zoneFoundation(index);
+    if (play?.target) {
+      const target = toZoneTarget(play.target);
       if (play.type === 'tonj') {
         onMove(moveTonjInterrupt(selectedCard, target));
       } else {
@@ -81,8 +108,8 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
         m.target?.type === 'house' &&
         m.target.index === index
     );
-    if (play) {
-      const target = zoneHouse(myIndex, index);
+    if (play?.target) {
+      const target = toZoneTarget(play.target);
       if (play.type === 'tonj') {
         onMove(moveTonjInterrupt(selectedCard, target));
       } else {
@@ -97,7 +124,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   return (
     <div className="game-board">
       <div className="game-table">
-        {/* Opponent area (top) */}
+        {/* Opponent area */}
         <div className="game-player-area game-opponent">
           <div className="game-player-label">
             {opponentName}
@@ -105,58 +132,58 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
               <span className="game-turn-badge">Their turn</span>
             )}
           </div>
-          <div className="game-stock-row">
-            <div className="game-stack">
-              {opponent?.stock.slice(0, 3).map((_, i) => (
-                <Card key={i} card={{ suit: 'Spades', rank: 'Ace', deck_id: 1 }} faceDown compact />
-              ))}
+          <div className="game-piles-row">
+            <div className="game-pile game-reserve">
+              {opponent?.reserve?.length ? (
+                <Card
+                  card={opponent.reserve[opponent.reserve.length - 1]}
+                  compact
+                />
+              ) : (
+                <div className="game-pile-empty" />
+              )}
+            </div>
+            <div className="game-pile game-waste">
+              {opponent?.waste?.length ? (
+                <Card
+                  card={opponent.waste[opponent.waste.length - 1]}
+                  compact
+                />
+              ) : (
+                <div className="game-pile-empty" />
+              )}
             </div>
           </div>
-          <div className="game-houses-row">
-            {[0, 1, 2, 3].map((i) => (
+          <div className="game-counts">
+            Reserve: {opponent?.reserve?.length ?? 0} | Hand: {opponent?.hand?.length ?? 0} | Waste: {opponent?.waste?.length ?? 0}
+          </div>
+        </div>
+
+        {/* Center: 8 houses + 8 foundations */}
+        <div className="game-center">
+          <div className="game-houses-row game-houses-8">
+            {state.houses?.slice(0, 8).map((house, i) => (
               <div
                 key={i}
-                className="game-pile game-house"
-                onClick={() => {}}
+                className={`game-pile game-house ${selectedCard ? 'game-pile-droppable' : ''}`}
+                onClick={() => handleHouseClick(i)}
               >
-                {opponent?.houses[i]?.length ? (
-                  <Card
-                    card={opponent.houses[i][opponent.houses[i].length - 1]}
-                    compact
-                  />
+                {house?.length ? (
+                  <Card card={house[house.length - 1]} compact />
                 ) : (
                   <div className="game-pile-empty" />
                 )}
               </div>
             ))}
           </div>
-          <div className="game-fire-row">
-            <div className="game-pile game-fire">
-              {opponent?.fire?.length ? (
-                <Card
-                  card={opponent.fire[opponent.fire.length - 1]}
-                  compact
-                />
-              ) : (
-                <div className="game-pile-empty game-fire-empty" />
-              )}
-            </div>
-          </div>
-          <div className="game-hand-count">
-            {opponent?.hand?.length ?? 0} in hand
-          </div>
-        </div>
-
-        {/* Center: foundations */}
-        <div className="game-center">
-          <div className="game-foundations">
-            {state.foundations.map((f, i) => (
+          <div className="game-foundations game-foundations-8">
+            {state.foundations?.slice(0, 8).map((f, i) => (
               <div
                 key={i}
                 className={`game-pile game-foundation ${selectedCard ? 'game-pile-droppable' : ''}`}
                 onClick={() => handleFoundationClick(i)}
               >
-                {f.cards.length > 0 ? (
+                {f?.cards?.length ? (
                   <Card card={f.cards[f.cards.length - 1]} compact />
                 ) : (
                   <div className="game-pile-empty game-foundation-empty">
@@ -168,95 +195,73 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
           </div>
         </div>
 
-        {/* My area (bottom) */}
+        {/* My area */}
         <div className="game-player-area game-me">
           <div className="game-player-label">
             You
             {isMyTurn && state.status === 'InProgress' && (
-              <span className="game-turn-badge game-turn-mine">
-                {state.phase === 'Draw' ? 'Draw a card' : state.phase === 'Play' ? 'Play or discard' : 'Discard'}
-              </span>
+              <span className="game-turn-badge game-turn-mine">Your turn</span>
             )}
           </div>
-          <div className="game-stock-row">
-            <div
-              className={`game-stack game-stock ${canIDraw ? 'game-stock-clickable' : ''}`}
-              onClick={canIDraw ? () => onMove(moveDraw()) : undefined}
-            >
-              {me?.stock.slice(0, 3).map((_, i) => (
-                <Card key={i} card={{ suit: 'Spades', rank: 'Ace', deck_id: 0 }} faceDown compact />
-              ))}
-            </div>
-          </div>
-          <div className="game-houses-row">
-            {[0, 1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className={`game-pile game-house ${selectedCard ? 'game-pile-droppable' : ''}`}
-                onClick={() => handleHouseClick(i)}
-              >
-                {me?.houses[i]?.length ? (
-                  <Card
-                    card={me.houses[i][me.houses[i].length - 1]}
-                    compact
-                  />
-                ) : (
-                  <div className="game-pile-empty" />
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="game-fire-row">
-            <div className="game-pile game-fire">
-              {me?.fire?.length ? (
-                <Card card={me.fire[me.fire.length - 1]} compact />
+          <div className="game-piles-row">
+            <div className="game-pile game-reserve">
+              {me?.reserve?.length ? (
+                <Card card={me.reserve[me.reserve.length - 1]} compact />
               ) : (
-                <div className="game-pile-empty game-fire-empty" />
+                <div className="game-pile-empty" />
+              )}
+            </div>
+            <div className="game-pile game-waste">
+              {me?.waste?.length ? (
+                <Card card={me.waste[me.waste.length - 1]} compact />
+              ) : (
+                <div className="game-pile-empty" />
               )}
             </div>
           </div>
-          <div className="game-hand">
-            {me?.hand.map((card, i) => {
-              const play = findPlayForCard(card);
-              const canPlay = !!play;
-              const selected = selectedCard && cardEq(selectedCard, card);
-              return (
-                <Card
-                  key={i}
-                  card={card}
-                  compact
-                  selected={selected ?? false}
-                  onClick={canPlay ? () => handleCardClick(card) : undefined}
-                />
-              );
-            })}
+          <div className="game-available-cards">
+            {me?.reserve?.length ? (
+              <Card
+                card={me.reserve[me.reserve.length - 1]}
+                compact
+                selected={selectedCard ? cardEq(selectedCard, me.reserve[me.reserve.length - 1]) : false}
+                onClick={() => handleCardClick(me.reserve[me.reserve.length - 1])}
+              />
+            ) : null}
+            {me?.staged_hand ? (
+              <Card
+                card={me.staged_hand}
+                compact
+                selected={selectedCard ? cardEq(selectedCard, me.staged_hand) : false}
+                onClick={() => handleCardClick(me.staged_hand!)}
+              />
+            ) : null}
+          </div>
+          <div className="game-counts">
+            Reserve: {me?.reserve?.length ?? 0} | Hand: {me?.hand?.length ?? 0} | Waste: {me?.waste?.length ?? 0}
           </div>
         </div>
       </div>
 
-      {/* Action bar */}
       <div className="game-actions">
         {canIDraw && (
           <button
             className="game-btn game-btn-draw"
-            onClick={() => onMove(moveDraw())}
+            onClick={() => onMove(moveDrawFromHand())}
           >
             Draw
           </button>
         )}
-        {canIDiscard && !selectedCard && (
+        {canIDiscard && me?.staged_hand && (
           <button
             className="game-btn game-btn-discard"
-            onClick={() => me?.hand[0] && onMove(moveDiscardToFire(me.hand[0]))}
+            onClick={() => onMove(moveDiscardToWaste(me.staged_hand!))}
           >
-            Discard to Fire
+            Discard to Waste
           </button>
         )}
         {state.status === 'InProgress' && (
-          <button
-            className="game-btn game-btn-resign"
-            onClick={onResign}
-          >
+          <button className="game-btn game-btn-resign" onClick={onResign}>
             Resign
           </button>
         )}

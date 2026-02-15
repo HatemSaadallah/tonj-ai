@@ -210,7 +210,8 @@ impl MatchManager {
                             });
                             continue;
                         }
-                        if player != state.turn_player {
+                        let is_tonj = matches!(mv, crate::domain::rules::Move::TonjInterrupt { .. });
+                        if !is_tonj && player != state.turn_player {
                             let _ = events.send(WsServerMessage {
                                 kind: "error".to_string(),
                                 payload: json!({ "reason": "not your turn" }),
