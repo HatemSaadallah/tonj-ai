@@ -253,3 +253,22 @@ select, input { color: #f8fafc; background: #0f172a; }
 .game-card-suit { font-size: 1.1rem; line-height: 1; }
 .text-red-600 { color: #dc2626; }
 .text-slate-800 { color: #1e293b; }
+
+/* Tonj banner */
+.game-tonj-banner {
+  background: #ef4444;
+  color: white;
+  font-weight: 800;
+  font-size: 1.4rem;
+  text-align: center;
+  padding: 10px 0;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  border-radius: 8px;
+  margin-bottom: 8px;
+  animation: tonj-flash 0.6s ease-in-out 3;
+}
+@keyframes tonj-flash {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}

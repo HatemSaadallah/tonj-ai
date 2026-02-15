@@ -16,10 +16,6 @@ export function moveDiscardToWaste(card: Card): unknown {
   return { DiscardToWaste: { card } };
 }
 
-export function moveTonjInterrupt(card: Card, target: ZoneTarget): unknown {
-  return { TonjInterrupt: { card, target } };
-}
-
 export function zoneHouse(index: number): ZoneTarget {
   return { House: { index } };
 }

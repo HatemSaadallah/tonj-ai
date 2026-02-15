@@ -130,7 +130,6 @@ pub enum Move {
     DrawFromHand,
     Play { card: Card, target: ZoneTarget },
     DiscardToWaste { card: Card },
-    TonjInterrupt { card: Card, target: ZoneTarget },
     Resign,
 }
 
@@ -138,7 +137,8 @@ pub enum Move {
 pub enum GameEvent {
     CardPlayed { player: usize, card: Card, target: ZoneTarget },
     Discarded { player: usize, card: Card },
-    Tonj { player: usize, card: Card, target: ZoneTarget },
+    /// Auto-Tonj: player missed a mandatory foundation play, turn stolen.
+    Tonj { player: usize },
     TurnPassed { next_player: usize },
     GameEnd { winner: usize },
 }
@@ -215,91 +215,50 @@ impl GameState {
         if self.status != GameStatus::InProgress || player != self.turn_player {
             return Vec::new();
         }
-        self.legal_moves_inner(player, false)
+        self.legal_moves_inner(player)
     }
 
-    pub fn legal_tonj_moves(&self, player: usize) -> Vec<Move> {
-        if self.status != GameStatus::InProgress || player == self.turn_player {
-            return Vec::new();
-        }
-        self.legal_moves_inner(player, true)
-            .into_iter()
-            .map(|mv| match mv {
-                Move::Play { card, target } => Move::TonjInterrupt { card, target },
-                _ => mv,
-            })
-            .collect()
-    }
-
-    fn legal_moves_inner(&self, player: usize, is_tonj: bool) -> Vec<Move> {
+    fn legal_moves_inner(&self, player: usize) -> Vec<Move> {
         let mut moves = Vec::new();
         let me = &self.players[player];
         let available = self.available_cards(player);
         for card in available {
             for i in 0..8 {
                 if self.can_play_to_foundation(*card, i) {
-                    if is_tonj {
-                        moves.push(Move::TonjInterrupt {
-                            card: *card,
-                            target: ZoneTarget::Foundation { index: i },
-                        });
-                    } else {
-                        moves.push(Move::Play {
-                            card: *card,
-                            target: ZoneTarget::Foundation { index: i },
-                        });
-                    }
+                    moves.push(Move::Play {
+                        card: *card,
+                        target: ZoneTarget::Foundation { index: i },
+                    });
                 }
             }
             for i in 0..8 {
                 if self.can_play_to_house(*card, i) {
-                    if is_tonj {
-                        moves.push(Move::TonjInterrupt {
-                            card: *card,
-                            target: ZoneTarget::House { index: i },
-                        });
-                    } else {
-                        moves.push(Move::Play {
-                            card: *card,
-                            target: ZoneTarget::House { index: i },
-                        });
-                    }
+                    moves.push(Move::Play {
+                        card: *card,
+                        target: ZoneTarget::House { index: i },
+                    });
                 }
             }
             let opp = 1 - player;
             if self.can_load_opponent_reserve(*card, opp) {
-                if is_tonj {
-                    moves.push(Move::TonjInterrupt {
-                        card: *card,
-                        target: ZoneTarget::OpponentReserve { player: opp },
-                    });
-                } else {
-                    moves.push(Move::Play {
-                        card: *card,
-                        target: ZoneTarget::OpponentReserve { player: opp },
-                    });
-                }
+                moves.push(Move::Play {
+                    card: *card,
+                    target: ZoneTarget::OpponentReserve { player: opp },
+                });
             }
             if self.can_load_opponent_waste(*card, opp) {
-                if is_tonj {
-                    moves.push(Move::TonjInterrupt {
-                        card: *card,
-                        target: ZoneTarget::OpponentWaste { player: opp },
-                    });
-                } else {
-                    moves.push(Move::Play {
-                        card: *card,
-                        target: ZoneTarget::OpponentWaste { player: opp },
-                    });
-                }
+                moves.push(Move::Play {
+                    card: *card,
+                    target: ZoneTarget::OpponentWaste { player: opp },
+                });
             }
         }
-        if !is_tonj && self.must_discard(player) {
+        if self.must_discard(player) {
             if let Some(card) = me.staged_hand {
                 moves.push(Move::DiscardToWaste { card });
             }
         }
-        if !is_tonj && self.can_draw_from_hand(player) && !self.must_discard(player) {
+        if self.can_draw_from_hand(player) && !self.must_discard(player) {
             moves.push(Move::DrawFromHand);
         }
         moves
@@ -397,6 +356,19 @@ impl GameState {
         top.suit == card.suit && rank_adjacent(top.rank, card.rank)
     }
 
+    /// Check if the current player has any foundation play available right now.
+    pub fn has_foundation_play(&self, player: usize) -> bool {
+        let available = self.available_cards(player);
+        for card in &available {
+            for i in 0..8 {
+                if self.can_play_to_foundation(**card, i) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub fn apply_move(&mut self, player: usize, mv: Move) -> Result<(), RulesError> {
         if self.status != GameStatus::InProgress {
             return Err(RulesError::GameFinished);
@@ -409,20 +381,6 @@ impl GameState {
                 });
                 return Ok(());
             }
-            Move::TonjInterrupt { card, target } => {
-                if player == self.turn_player {
-                    return Err(RulesError::IllegalMove);
-                }
-                let target_clone = target.clone();
-                self.play_card(player, card, target)?;
-                self.turn_player = player;
-                self.last_event = Some(GameEvent::Tonj {
-                    player,
-                    card,
-                    target: target_clone,
-                });
-                return Ok(());
-            }
             _ => {}
         }
         if player != self.turn_player {
@@ -430,10 +388,16 @@ impl GameState {
         }
         match mv {
             Move::DrawFromHand => {
-                let me = &mut self.players[player];
-                if me.staged_hand.is_some() {
+                if self.players[player].staged_hand.is_some() {
                     return Err(RulesError::IllegalMove);
                 }
+                // Auto-Tonj: drawing from hand when a foundation play exists
+                if self.has_foundation_play(player) {
+                    self.turn_player = 1 - player;
+                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
+                    return Ok(());
+                }
+                let me = &mut self.players[player];
                 if !me.hand.is_empty() {
                     let card = me.hand.pop().unwrap();
                     me.staged_hand = Some(card);
@@ -449,6 +413,14 @@ impl GameState {
                 Ok(())
             }
             Move::Play { card, target } => {
+                // Auto-Tonj: playing to a non-foundation target when a foundation
+                // play is available → turn stolen by opponent.
+                let is_foundation = matches!(target, ZoneTarget::Foundation { .. });
+                if !is_foundation && self.has_foundation_play(player) {
+                    self.turn_player = 1 - player;
+                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
+                    return Ok(());
+                }
                 self.play_card(player, card, target.clone())?;
                 self.last_event = Some(GameEvent::CardPlayed {
                     player,
@@ -460,6 +432,12 @@ impl GameState {
                 Ok(())
             }
             Move::DiscardToWaste { card } => {
+                // Auto-Tonj: discarding when a foundation play exists
+                if self.has_foundation_play(player) {
+                    self.turn_player = 1 - player;
+                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
+                    return Ok(());
+                }
                 let me = &mut self.players[player];
                 if me.staged_hand != Some(card) {
                     return Err(RulesError::CardNotAvailable);
@@ -470,7 +448,7 @@ impl GameState {
                 self.end_turn();
                 Ok(())
             }
-            Move::TonjInterrupt { .. } | Move::Resign => Err(RulesError::IllegalMove),
+            Move::Resign => Err(RulesError::IllegalMove),
         }
     }
 
@@ -564,8 +542,8 @@ impl GameState {
     }
 
     fn maybe_end_turn(&mut self, player: usize) {
-        let has_play = self.legal_moves_inner(player, false).iter().any(|m| {
-            matches!(m, Move::Play { .. } | Move::TonjInterrupt { .. })
+        let has_play = self.legal_moves_inner(player).iter().any(|m| {
+            matches!(m, Move::Play { .. })
         });
         if !has_play && !self.can_draw_from_hand(player) {
             let me = &self.players[player];

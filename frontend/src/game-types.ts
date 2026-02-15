@@ -60,7 +60,6 @@ export type Move =
   | 'DrawFromHand'
   | { Play: { card: Card; target: ZoneTarget } }
   | { DiscardToWaste: { card: Card } }
-  | { TonjInterrupt: { card: Card; target: ZoneTarget } }
   | 'Resign';
 
 export function isGameState(x: unknown): x is GameState {

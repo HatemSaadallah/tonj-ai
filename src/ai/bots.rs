@@ -75,7 +75,6 @@ impl Bot for HeuristicBot {
             },
             Move::DiscardToWaste { .. } => 1,
             Move::DrawFromHand => 0,
-            Move::TonjInterrupt { .. } => 5,
             Move::Resign => -1,
         });
         moves.last().cloned()

@@ -21,7 +21,11 @@ export function useMatchSocket(matchId: string | null) {
   const send = (kind: string, payload: unknown) => {
     const ws = wsRef.current;
     if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ kind, payload }));
+      const msg = JSON.stringify({ kind, payload });
+      console.log('[WS SEND]', kind, payload, msg);
+      ws.send(msg);
+    } else {
+      console.warn('[WS SEND] not open, readyState=', ws?.readyState);
     }
   };
 
@@ -60,12 +64,17 @@ export function useMatchSocket(matchId: string | null) {
         try {
           const msg: WsMessage = JSON.parse(evt.data);
           log(`[ws] recv kind=${msg.kind}`);
+          console.log('[WS RECV]', msg.kind, msg.payload);
           if (msg.kind === 'match_state') setMatchState(msg.payload);
           if (msg.kind === 'match_event' && msg.payload && typeof msg.payload === 'object' && 'Tonj' in msg.payload) {
             setTonjTrigger((t) => t + 1);
           }
-          if (msg.kind === 'error') log(`[error] ${JSON.stringify(msg.payload)}`);
+          if (msg.kind === 'error') {
+            console.error('[WS ERROR]', msg.payload);
+            log(`[error] ${JSON.stringify(msg.payload)}`);
+          }
         } catch {
+          console.error('[WS RECV] parse error', evt.data);
           log('[parse] error');
         }
       };

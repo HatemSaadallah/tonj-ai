@@ -102,8 +102,11 @@ async fn guest(
     Query(query): Query<GuestQuery>,
     jar: axum_extra::extract::cookie::CookieJar,
 ) -> Result<axum::response::Response, StatusCode> {
-    let guest_id = query
-        .guest_id
+    // Preserve existing cookie; only generate a new ID if none exists
+    let guest_id = jar
+        .get("tonj_guest")
+        .map(|cookie| cookie.value().to_string())
+        .or(query.guest_id)
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let jar = jar.add(auth::build_guest_cookie(&state, guest_id.clone()));
     Ok((jar, Json(json!({ "guest_id": guest_id }))).into_response())

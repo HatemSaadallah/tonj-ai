@@ -95,7 +95,7 @@ function canLoadOpponentWaste(
 }
 
 export interface LegalMove {
-  type: 'draw' | 'play' | 'discard' | 'tonj';
+  type: 'draw' | 'play' | 'discard';
   card?: Card;
   target?: { type: 'foundation'; index: number } | { type: 'house'; index: number } | { type: 'opponentReserve' | 'opponentWaste'; player: number };
 }
@@ -104,9 +104,8 @@ export function getLegalMoves(state: GameState, playerIndex: number): LegalMove[
   const moves: LegalMove[] = [];
 
   if (state.status !== 'InProgress') return moves;
+  if (state.turn_player !== playerIndex) return moves;
 
-  const isMyTurn = state.turn_player === playerIndex;
-  const isTonj = !isMyTurn;
   const oppIndex = 1 - playerIndex;
 
   const availableCards: Card[] = [];
@@ -121,7 +120,7 @@ export function getLegalMoves(state: GameState, playerIndex: number): LegalMove[
     for (let i = 0; i < (state.foundations?.length || 0); i++) {
       if (canPlayToFoundation(state, card, i)) {
         moves.push({
-          type: isTonj ? 'tonj' : 'play',
+          type: 'play',
           card,
           target: { type: 'foundation', index: i },
         });
@@ -130,7 +129,7 @@ export function getLegalMoves(state: GameState, playerIndex: number): LegalMove[
     for (let i = 0; i < (state.houses?.length || 0); i++) {
       if (canPlayToHouse(state, card, i)) {
         moves.push({
-          type: isTonj ? 'tonj' : 'play',
+          type: 'play',
           card,
           target: { type: 'house', index: i },
         });
@@ -138,25 +137,25 @@ export function getLegalMoves(state: GameState, playerIndex: number): LegalMove[
     }
     if (canLoadOpponentReserve(state, card, oppIndex)) {
       moves.push({
-        type: isTonj ? 'tonj' : 'play',
+        type: 'play',
         card,
         target: { type: 'opponentReserve', player: oppIndex },
       });
     }
     if (canLoadOpponentWaste(state, card, oppIndex)) {
       moves.push({
-        type: isTonj ? 'tonj' : 'play',
+        type: 'play',
         card,
         target: { type: 'opponentWaste', player: oppIndex },
       });
     }
   }
 
-  if (isMyTurn && canDiscard(state, playerIndex) && me?.staged_hand) {
+  if (canDiscard(state, playerIndex) && me?.staged_hand) {
     moves.push({ type: 'discard', card: me.staged_hand });
   }
 
-  if (isMyTurn && canDrawFromHand(state, playerIndex)) {
+  if (canDrawFromHand(state, playerIndex)) {
     moves.push({ type: 'draw' });
   }
 

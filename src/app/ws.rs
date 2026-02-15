@@ -1,6 +1,6 @@
 use crate::app::match_manager::MatchCommand;
 use crate::app::state::{AppState, WsClientMessage, WsServerMessage};
-use crate::domain::rules::{Card, Move, ZoneTarget};
+use crate::domain::rules::Move;
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -131,21 +131,6 @@ async fn handle_client_message(
                         .await;
                 }
                 Err(e) => tracing::warn!(user_id = %user_id, error = %e, "ws play_move parse FAILED"),
-            }
-        }
-        "request_tonj_interrupt" => {
-            if let Ok(card) = serde_json::from_value::<Card>(
-                msg.payload.get("card").cloned().unwrap_or(json!({})),
-            ) {
-                if let Ok(target) = serde_json::from_value::<ZoneTarget>(
-                    msg.payload.get("target").cloned().unwrap_or(json!({})),
-                ) {
-                    let mv = Move::TonjInterrupt { card, target };
-                    let _ = handle
-                        .tx
-                        .send(MatchCommand::PlayerMove { user_id, mv })
-                        .await;
-                }
             }
         }
         "resign" => {

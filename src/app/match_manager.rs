@@ -198,10 +198,18 @@ impl MatchManager {
                         let _ = reply.send(state.clone());
                     }
                     MatchCommand::PlayerMove { user_id, mv } => {
-                        let player = players
-                            .iter()
-                            .position(|id| *id == user_id)
-                            .unwrap_or(usize::MAX);
+                        // In pvai mode, the human controls both sides (for testing).
+                        // Resolve player index: match creator can act as either player.
+                        let player = if mode == "pvai" {
+                            // Human always plays as current turn_player
+                            if players.first().map(|s| s.as_str()) == Some(&user_id) {
+                                state.turn_player
+                            } else {
+                                players.iter().position(|id| *id == user_id).unwrap_or(usize::MAX)
+                            }
+                        } else {
+                            players.iter().position(|id| *id == user_id).unwrap_or(usize::MAX)
+                        };
                         tracing::info!(
                             match_id = %match_id,
                             user_id = %user_id,
@@ -218,8 +226,7 @@ impl MatchManager {
                             });
                             continue;
                         }
-                        let is_tonj = matches!(mv, crate::domain::rules::Move::TonjInterrupt { .. });
-                        if !is_tonj && player != state.turn_player {
+                        if player != state.turn_player {
                             tracing::warn!(
                                 match_id = %match_id,
                                 player = player,
@@ -260,8 +267,9 @@ impl MatchManager {
                                     payload: serde_json::to_value(event).unwrap_or(json!({})),
                                 });
                             }
-                            // AI plays all moves until its turn ends
-                            if mode == "pvai" {
+                            // AI auto-play disabled for testing — human controls both sides.
+                            // TODO: re-enable when hooking up real AI
+                            if false && mode == "pvai" {
                                 let mut ai_moves = 0;
                                 tracing::info!(match_id = %match_id, turn_player = state.turn_player, "AI loop start");
                                 while state.turn_player == 1
