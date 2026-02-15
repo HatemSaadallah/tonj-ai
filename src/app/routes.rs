@@ -9,6 +9,7 @@ use serde_json::json;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
+        .route("/favicon.ico", get(|| async { axum::http::StatusCode::NO_CONTENT }))
         .route("/api/guest", get(guest))
         .route("/play", get(play_match))
         .route("/join", get(join_by_code))

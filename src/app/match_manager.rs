@@ -141,7 +141,11 @@ impl MatchManager {
             .await
             .get(&doc._id)
             .cloned()
-            .ok_or_else(|| anyhow::anyhow!("spawn failed"))?;
+            .ok_or_else(|| {
+                tracing::warn!(match_id = %doc._id, "handle_for spawn failed");
+                anyhow::anyhow!("spawn failed")
+            })?;
+        tracing::info!(match_id = %doc._id, "handle_for ok");
         Ok(handle)
     }
 
@@ -178,7 +182,8 @@ impl MatchManager {
 
             while let Some(cmd) = rx.recv().await {
                 match cmd {
-                    MatchCommand::Join { .. } => {
+                    MatchCommand::Join { user_id } => {
+                        tracing::info!(match_id = %match_id, user_id = %user_id, "match Join");
                         let _ = events.send(snapshot_message(&state));
                     }
                     MatchCommand::UpdatePlayers { players: updated } => {
@@ -189,9 +194,11 @@ impl MatchManager {
                         let _ = events.send(snapshot_message(&state));
                     }
                     MatchCommand::GetState { reply } => {
+                        tracing::debug!(match_id = %match_id, "match GetState");
                         let _ = reply.send(state.clone());
                     }
                     MatchCommand::PlayerMove { user_id, mv } => {
+                        tracing::info!(match_id = %match_id, user_id = %user_id, "match PlayerMove");
                         let player = players
                             .iter()
                             .position(|id| *id == user_id)

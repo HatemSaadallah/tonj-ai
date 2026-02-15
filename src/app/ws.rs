@@ -31,19 +31,27 @@ async fn ws_handler(
         .or_else(|| query.guest_id.clone())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-    let handle = match state.matches.handle_for(match_id).await {
+    tracing::info!(match_id = %match_id, user_id = %user_id, "ws upgrade request");
+
+    let handle = match state.matches.handle_for(match_id.clone()).await {
         Ok(handle) => handle,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => {
+            tracing::warn!(match_id = %match_id, error = %e, "ws handle_for failed");
+            return StatusCode::NOT_FOUND.into_response();
+        }
     };
 
-    ws.on_upgrade(move |socket| handle_socket(socket, user_id, handle))
+    tracing::info!(match_id = %match_id, "ws upgrading");
+    ws.on_upgrade(move |socket| handle_socket(socket, user_id, handle, match_id))
 }
 
 async fn handle_socket(
     socket: axum::extract::ws::WebSocket,
     user_id: String,
     handle: crate::app::match_manager::MatchHandle,
+    match_id: String,
 ) {
+    tracing::info!(match_id = %match_id, user_id = %user_id, "ws handle_socket started");
     let (mut sender, mut receiver) = socket.split();
     let mut events = handle.events.subscribe();
 
@@ -60,6 +68,7 @@ async fn handle_socket(
         .send(MatchCommand::GetState { reply: state_tx })
         .await;
     if let Ok(state) = state_rx.await {
+        tracing::info!(match_id = %match_id, "ws sending initial match_state");
         let msg = WsServerMessage {
             kind: "match_state".to_string(),
             payload: serde_json::to_value(state).unwrap_or(json!({})),
@@ -69,6 +78,8 @@ async fn handle_socket(
                 serde_json::to_string(&msg).unwrap_or_default(),
             ))
             .await;
+    } else {
+        tracing::warn!(match_id = %match_id, "ws GetState failed");
     }
 
     let join_msg = WsServerMessage {
@@ -107,13 +118,18 @@ async fn handle_client_message(
     msg: WsClientMessage,
     handle: &crate::app::match_manager::MatchHandle,
 ) {
+    tracing::debug!(kind = %msg.kind, "ws client message");
     match msg.kind.as_str() {
         "play_move" => {
-            if let Ok(mv) = serde_json::from_value::<Move>(msg.payload) {
-                let _ = handle
-                    .tx
-                    .send(MatchCommand::PlayerMove { user_id, mv })
-                    .await;
+            match serde_json::from_value::<Move>(msg.payload) {
+                Ok(mv) => {
+                    tracing::info!(user_id = %user_id, mv = ?mv, "ws play_move");
+                    let _ = handle
+                        .tx
+                        .send(MatchCommand::PlayerMove { user_id, mv })
+                        .await;
+                }
+                Err(e) => tracing::warn!(error = %e, "ws play_move parse failed"),
             }
         }
         "request_tonj_interrupt" => {

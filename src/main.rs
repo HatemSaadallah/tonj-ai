@@ -2,15 +2,16 @@ mod ai;
 mod app;
 mod domain;
 mod infra;
-mod ui;
 
 use axum::{routing::get, Router};
 use leptos::LeptosOptions;
 use leptos_axum::{generate_route_list, LeptosRoutes};
 use app::state::AppConfig;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use tokio::signal;
 use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
@@ -26,23 +27,26 @@ async fn main() -> anyhow::Result<()> {
 
     let leptos_options = LeptosOptions {
         site_addr: config.bind_addr.parse().unwrap(),
+        output_name: Arc::from("tonj"),
+        site_root: Arc::from("target/site"),
+        site_pkg_dir: Arc::from("pkg"),
         ..Default::default()
     };
-    let routes = generate_route_list(ui::leptos_ui::App);
+    let routes = generate_route_list(tonj::App);
 
     let app_state = app::state::AppState::new(config.clone(), db, match_manager, leptos_options);
 
     let api = app::routes::router(app_state.clone());
     let ws_router = app::ws::router();
 
+    let pkg_dir = std::path::Path::new("target/site/pkg");
+    let _ = std::fs::create_dir_all(pkg_dir);
+
     let app = Router::new()
         .merge(api)
         .merge(ws_router)
-        .leptos_routes(
-            &app_state,
-            routes,
-            ui::leptos_ui::App,
-        )
+        .nest_service("/pkg", ServeDir::new(pkg_dir))
+        .leptos_routes(&app_state, routes, tonj::App)
         .route("/healthz", get(app::routes::healthz))
         .with_state(app_state)
         .layer(TraceLayer::new_for_http())

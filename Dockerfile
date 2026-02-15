@@ -7,15 +7,15 @@ COPY assets ./assets
 
 RUN cargo build --release
 
-FROM rust:1.88 as dev
+FROM rust:1.93-bookworm as dev
 WORKDIR /app
-RUN cargo install cargo-watch
+RUN cargo install cargo-watch cargo-leptos
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY assets ./assets
 ENV RUST_LOG=info
 EXPOSE 3000
-CMD ["cargo", "watch", "-x", "run"]
+CMD ["cargo", "leptos", "watch"]
 
 FROM debian:bookworm-slim
 WORKDIR /app

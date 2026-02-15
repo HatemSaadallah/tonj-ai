@@ -11,7 +11,13 @@ Production-ready starter for a Jawaker-style 2-player Tonj game using Rust + Lep
 
 ## Quick Start
 ```bash
+cargo leptos build
 docker compose up --build
+```
+
+Or for dev with hot reload:
+```bash
+cargo leptos watch
 ```
 
 ```bash

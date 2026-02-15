@@ -1,11 +1,9 @@
 use leptos::*;
+use leptos_meta::Script;
 use leptos_router::*;
 
 const MATCH_SCREEN_BOOTSTRAP: &str = r##"
 (async function () {
-  const matchId = document.getElementById("match-id")?.textContent || "";
-  if (!matchId) return;
-  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
   const stateEl = document.getElementById("match-state");
   const logEl = document.getElementById("event-log");
   const tonjEl = document.getElementById("tonj-overlay");
@@ -17,50 +15,65 @@ const MATCH_SCREEN_BOOTSTRAP: &str = r##"
     logEl.textContent += msg + "\n";
   }
 
+  log("[bootstrap] start");
+  const matchId = (document.getElementById("match-id")?.textContent || "").trim() ||
+    (() => { const p = window.location.pathname.split("/").filter(Boolean); return (p[0] === "match" && p[1]) ? p[1] : ""; })();
+  log("[bootstrap] matchId=" + (matchId || "(empty)"));
+  if (!matchId) {
+    log("[bootstrap] abort: no match id");
+    return;
+  }
+  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+  log("[bootstrap] guest fetch...");
   let guestId = "";
   try {
     const res = await fetch("/api/guest");
     const data = await res.json();
     guestId = data.guest_id || "";
+    log("[bootstrap] guest ok: " + (guestId ? guestId.slice(0,8)+"..." : "(none)"));
   } catch (e) {
-    log("guest error");
+    log("[bootstrap] guest error: " + (e.message || e));
   }
 
   const wsUrl = `${protocol}://${window.location.host}/ws/matches/${matchId}` + (guestId ? `?guest_id=${guestId}` : "");
+  log("[bootstrap] ws connecting: " + wsUrl);
   const ws = new WebSocket(wsUrl);
 
-  ws.onopen = () => log("ws connected");
-  ws.onerror = () => log("ws error");
-  ws.onclose = () => log("ws closed");
+  ws.onopen = () => log("[ws] connected");
+  ws.onerror = () => log("[ws] error");
+  ws.onclose = (ev) => log("[ws] closed code=" + ev.code + " reason=" + (ev.reason || "(none)"));
 
   ws.onmessage = (evt) => {
     try {
       const msg = JSON.parse(evt.data);
+      log("[ws] recv kind=" + (msg.kind || "?"));
       if (msg.kind === "match_state" && stateEl) {
         stateEl.textContent = JSON.stringify(msg.payload, null, 2);
       }
       if (msg.kind === "match_event") {
-        log("event: " + JSON.stringify(msg.payload));
+        log("[event] " + JSON.stringify(msg.payload));
         if (msg.payload && msg.payload.Tonj && tonjEl) {
           tonjEl.style.display = "block";
           setTimeout(() => (tonjEl.style.display = "none"), 1400);
         }
       }
       if (msg.kind === "error") {
-        log("error: " + JSON.stringify(msg.payload));
+        log("[error] " + JSON.stringify(msg.payload));
       }
     } catch (e) {
-      log("parse error");
+      log("[parse] error: " + (e.message || e));
     }
   };
 
   if (drawBtn) {
     drawBtn.addEventListener("click", () => {
+      log("[action] sending Draw");
       ws.send(JSON.stringify({ kind: "play_move", payload: "Draw" }));
     });
   }
   if (resignBtn) {
     resignBtn.addEventListener("click", () => {
+      log("[action] sending Resign");
       ws.send(JSON.stringify({ kind: "resign", payload: null }));
     });
   }
