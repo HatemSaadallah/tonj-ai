@@ -108,13 +108,18 @@ export function getLegalMoves(state: GameState, playerIndex: number): LegalMove[
 
   const oppIndex = 1 - playerIndex;
 
-  const availableCards: Card[] = [];
-  state.houses.forEach((h) => {
-    if (h.length) availableCards.push(h[h.length - 1]);
-  });
   const me = state.players[playerIndex];
-  if (me?.reserve?.length) availableCards.push(me.reserve[me.reserve.length - 1]);
-  if (me?.staged_hand) availableCards.push(me.staged_hand);
+
+  // If a card was drawn from the hand, only that card can be played.
+  const availableCards: Card[] = [];
+  if (me?.staged_hand) {
+    availableCards.push(me.staged_hand);
+  } else {
+    state.houses.forEach((h) => {
+      if (h.length) availableCards.push(h[h.length - 1]);
+    });
+    if (me?.reserve?.length) availableCards.push(me.reserve[me.reserve.length - 1]);
+  }
 
   for (const card of availableCards) {
     for (let i = 0; i < (state.foundations?.length || 0); i++) {

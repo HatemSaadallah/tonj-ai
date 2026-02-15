@@ -174,6 +174,7 @@ select, input { color: #f8fafc; background: #0f172a; }
   grid-template-columns: repeat(2, 1fr);
   grid-template-rows: repeat(4, auto);
   gap: 0.5rem;
+  overflow: visible;
 }
 .game-foundations { display: flex; gap: 0.5rem; justify-content: center; flex-wrap: wrap; }
 .game-pile {
@@ -186,6 +187,8 @@ select, input { color: #f8fafc; background: #0f172a; }
   background: rgba(0,0,0,0.15);
   border: 1px dashed rgba(255,255,255,0.2);
   transition: background 0.15s, border-color 0.15s;
+  overflow: visible;
+  position: relative;
 }
 .game-pile-droppable { cursor: pointer; background: rgba(34, 197, 94, 0.2); border-color: rgba(34, 197, 94, 0.5); }
 .game-pile-droppable:hover { background: rgba(34, 197, 94, 0.35); }
@@ -272,6 +275,63 @@ select, input { color: #f8fafc; background: #0f172a; }
 .game-card-suit { font-size: 1.1rem; line-height: 1; }
 .text-red-600 { color: #dc2626; }
 .text-slate-800 { color: #1e293b; }
+
+/* Foundation stack */
+.foundation-stack {
+  position: relative;
+  width: 48px;
+  height: 66px;
+}
+.foundation-count {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  z-index: 20;
+  background: #1e40af;
+  color: white;
+  font-size: 0.6rem;
+  font-weight: 700;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid rgba(255,255,255,0.3);
+  pointer-events: none;
+}
+.foundation-cards {
+  position: relative;
+  width: 48px;
+  height: 66px;
+}
+.foundation-card-wrapper {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transition: transform 0.25s ease, z-index 0s;
+  z-index: var(--card-index);
+}
+/* Only show the top card normally; hide the rest underneath with a tiny offset */
+.foundation-card-wrapper:not(:last-child) {
+  transform: translateY(0);
+}
+.foundation-card-wrapper:not(:last-child) .game-card {
+  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+}
+
+/* On hover: fan out upward so all cards are visible */
+.foundation-stack:hover .foundation-card-wrapper {
+  transform: translateY(calc(var(--card-index) * -18px));
+  z-index: var(--card-index);
+}
+.foundation-stack:hover .foundation-cards {
+  z-index: 30;
+  position: relative;
+}
+.foundation-stack:hover {
+  z-index: 30;
+}
 
 /* Tonj banner */
 .game-tonj-banner {

@@ -382,15 +382,30 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
             <div className="game-center-2x4">
               {state.foundations?.slice(0, 8).map((f, i) => {
                 const zone: DropZone = `foundation:${i}`;
-                const topCard = f?.cards?.length ? f.cards[f.cards.length - 1] : null;
+                const cards = f?.cards ?? [];
                 return (
                   <div
                     key={`f-${i}`}
                     className={`game-pile game-foundation ${zoneClass(zone)}`}
                     {...dropProps(zone)}
                   >
-                    {topCard ? (
-                      <Card card={topCard} compact />
+                    {cards.length > 0 ? (
+                      <div className="foundation-stack">
+                        {cards.length > 1 && (
+                          <span className="foundation-count">{cards.length}</span>
+                        )}
+                        <div className="foundation-cards">
+                          {cards.map((c, ci) => (
+                            <div
+                              key={`${c.suit}-${c.rank}-${c.deck_id}`}
+                              className="foundation-card-wrapper"
+                              style={{ '--card-index': ci, '--card-total': cards.length } as React.CSSProperties}
+                            >
+                              <Card card={c} compact />
+                            </div>
+                          ))}
+                        </div>
+                      </div>
                     ) : (
                       <div className="game-pile-empty game-foundation-empty">
                         <span>A</span>

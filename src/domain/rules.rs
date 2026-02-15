@@ -265,18 +265,19 @@ impl GameState {
     }
 
     fn available_cards(&self, player: usize) -> Vec<&Card> {
+        let me = &self.players[player];
+        // If a card was drawn from the hand, only that card can be played.
+        if let Some(ref c) = me.staged_hand {
+            return vec![c];
+        }
         let mut cards = Vec::new();
         for house in &self.houses {
             if let Some(top) = house.last() {
                 cards.push(top);
             }
         }
-        let me = &self.players[player];
         if let Some(top) = me.reserve.last() {
             cards.push(top);
-        }
-        if let Some(ref c) = me.staged_hand {
-            cards.push(c);
         }
         cards
     }
