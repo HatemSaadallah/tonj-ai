@@ -416,36 +416,29 @@ impl GameState {
                 if self.players[player].staged_hand.is_some() {
                     return Err(RulesError::IllegalMove);
                 }
-                // Auto-Tonj: drawing from hand when a foundation play exists
-                if self.has_foundation_play(player) {
-                    self.turn_player = 1 - player;
-                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                    return Ok(self.reset_deadline());
-                }
+                let triggers_tonj = self.has_foundation_play(player);
                 let me = &mut self.players[player];
                 if !me.hand.is_empty() {
                     let card = me.hand.pop().unwrap();
                     me.staged_hand = Some(card);
-                    Ok(())
                 } else if me.waste.is_empty() {
-                    Err(RulesError::IllegalMove)
+                    return Err(RulesError::IllegalMove);
                 } else {
                     std::mem::swap(&mut me.hand, &mut me.waste);
                     me.hand.reverse();
                     let card = me.hand.pop().unwrap();
                     me.staged_hand = Some(card);
-                    Ok(())
                 }
+                if triggers_tonj {
+                    self.turn_player = 1 - player;
+                    self.maybe_flip_waste_into_hand(self.turn_player);
+                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
+                }
+                Ok(())
             }
             Move::Play { card, target } => {
-                // Auto-Tonj: playing to a non-foundation target when a foundation
-                // play is available → turn stolen by opponent.
                 let is_foundation = matches!(target, ZoneTarget::Foundation { .. });
-                if !is_foundation && self.has_foundation_play(player) {
-                    self.turn_player = 1 - player;
-                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                    return Ok(self.reset_deadline());
-                }
+                let triggers_tonj = !is_foundation && self.has_foundation_play(player);
                 self.play_card(player, card, target.clone())?;
                 self.last_event = Some(GameEvent::CardPlayed {
                     player,
@@ -453,16 +446,17 @@ impl GameState {
                     target,
                 });
                 self.check_win();
-                self.maybe_end_turn(player);
+                if triggers_tonj {
+                    self.turn_player = 1 - player;
+                    self.maybe_flip_waste_into_hand(self.turn_player);
+                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
+                } else {
+                    self.maybe_end_turn(player);
+                }
                 Ok(())
             }
             Move::DiscardToWaste { card } => {
-                // Auto-Tonj: discarding when a foundation play exists
-                if self.has_foundation_play(player) {
-                    self.turn_player = 1 - player;
-                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                    return Ok(self.reset_deadline());
-                }
+                let triggers_tonj = self.has_foundation_play(player);
                 let me = &mut self.players[player];
                 if me.staged_hand != Some(card) {
                     return Err(RulesError::CardNotAvailable);
@@ -470,7 +464,13 @@ impl GameState {
                 me.staged_hand = None;
                 me.waste.push(card);
                 self.last_event = Some(GameEvent::Discarded { player, card });
-                self.end_turn();
+                if triggers_tonj {
+                    self.turn_player = 1 - player;
+                    self.maybe_flip_waste_into_hand(self.turn_player);
+                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
+                } else {
+                    self.end_turn();
+                }
                 Ok(())
             }
             Move::Resign => Err(RulesError::IllegalMove),
@@ -587,9 +587,19 @@ impl GameState {
 
     fn end_turn(&mut self) {
         self.turn_player = 1 - self.turn_player;
+        self.maybe_flip_waste_into_hand(self.turn_player);
         self.last_event = Some(GameEvent::TurnPassed {
             next_player: self.turn_player,
         });
+    }
+
+    /// When the turn starts: if hand is empty and waste has cards, flip waste into hand (reversed).
+    fn maybe_flip_waste_into_hand(&mut self, player: usize) {
+        let me = &mut self.players[player];
+        if me.hand.is_empty() && !me.waste.is_empty() && me.staged_hand.is_none() {
+            std::mem::swap(&mut me.hand, &mut me.waste);
+            me.hand.reverse();
+        }
     }
 }
 

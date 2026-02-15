@@ -338,19 +338,18 @@ select, input { color: #f8fafc; background: #0f172a; }
   z-index: var(--card-index);
 }
 
-/* On hover: fan out to the side so all cards are visible */
-.house-stack:hover .house-card-wrapper {
+/* Fan out: triggered by long-press (3s), dismissed on mouse leave */
+.house-stack.house-stack-fanned .house-card-wrapper {
   transform: translateX(calc(var(--card-index) * 28px));
 }
-.house-stack:hover .house-cards {
+.house-stack.house-stack-fanned .house-cards {
   z-index: 30;
   position: relative;
 }
-.house-stack:hover {
+.house-stack.house-stack-fanned {
   z-index: 30;
 }
-/* Keep count badge visible on hover */
-.house-stack:hover .house-count {
+.house-stack.house-stack-fanned .house-count {
   z-index: 31;
 }
 

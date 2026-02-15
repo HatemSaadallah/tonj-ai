@@ -54,14 +54,17 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
     prevTonjRef.current = !!isTonjEvent;
   }, [isTonjEvent]);
 
-  // When Tonj: highlight the card(s) that should have gone to foundation
+  // When Tonj: highlight the card(s) that should have gone to foundation.
+  // Exclude cards in the opponent's hand pile — those are hidden and shouldn't count.
   const tonjHighlightCards = (() => {
     if (!isTonjEvent || !lastEvent?.Tonj) return null;
     const tonjData = lastEvent.Tonj as { player?: number };
     const tonjBeneficiary = typeof tonjData?.player === 'number' ? tonjData.player : null;
     if (tonjBeneficiary == null) return null;
     const tonjVictim = 1 - tonjBeneficiary;
-    return getFoundationPlayableCards(state, tonjVictim);
+    const victimHand = state.players[tonjVictim]?.hand ?? [];
+    const candidates = getFoundationPlayableCards(state, tonjVictim);
+    return candidates.filter((c) => !victimHand.some((h) => cardEquals(h, c)));
   })();
   const isTonjCard = useCallback(
     (card: CardType) =>
