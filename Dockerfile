@@ -13,6 +13,14 @@ COPY assets ./assets
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 RUN cargo build --release
 
+FROM node:22-bookworm-slim AS frontend-dev
+WORKDIR /app
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+EXPOSE 5173
+CMD ["sh", "-c", "npm install && npm run dev"]
+
 FROM rust:1.93-bookworm AS dev
 RUN cargo install cargo-watch
 WORKDIR /app

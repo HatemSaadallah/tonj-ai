@@ -7,6 +7,7 @@ export interface WsMessage {
 
 export function useMatchSocket(matchId: string | null) {
   const [matchState, setMatchState] = useState<unknown>(null);
+  const [guestId, setGuestId] = useState<string | null>(null);
   const [events, setEvents] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [tonjTrigger, setTonjTrigger] = useState(0);
@@ -33,14 +34,21 @@ export function useMatchSocket(matchId: string | null) {
       try {
         const res = await fetch('/api/guest', { credentials: 'include' });
         const data = await res.json();
-        if (mounted) guestIdRef.current = data.guest_id || '';
+        if (mounted) {
+          guestIdRef.current = data.guest_id || '';
+          setGuestId(data.guest_id || null);
+        }
       } catch {
         if (mounted) log('[bootstrap] guest error');
       }
 
-      const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+      const base = import.meta.env.VITE_WS_URL;
+      const wsBase = base
+        ? base.replace(/\/$/, '')
+        : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`;
       const qs = guestIdRef.current ? `?guest_id=${guestIdRef.current}` : '';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws/matches/${matchId}${qs}`);
+      const wsUrl = `${wsBase}/ws/matches/${matchId}${qs}`;
+      const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => mounted && (setConnected(true), log('[ws] connected'));
@@ -71,5 +79,5 @@ export function useMatchSocket(matchId: string | null) {
     };
   }, [matchId]);
 
-  return { matchState, events, connected, tonjTrigger, send, log };
+  return { matchState, guestId, events, connected, tonjTrigger, send, log };
 }

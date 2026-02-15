@@ -5,12 +5,13 @@ mod infra;
 
 use axum::{routing::get, Router};
 use std::path::Path;
+use http::header::HeaderValue;
+use std::net::SocketAddr;
 use tower_http::{
-    cors::{Any, CorsLayer},
+    cors::CorsLayer,
     services::{ServeDir, ServeFile},
     trace::TraceLayer,
 };
-use std::net::SocketAddr;
 use tokio::signal;
 use tracing_subscriber::EnvFilter;
 
@@ -41,9 +42,19 @@ async fn main() -> anyhow::Result<()> {
         .layer(TraceLayer::new_for_http())
         .layer(
             CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods(Any)
-                .allow_headers(Any),
+                .allow_origin([
+                    HeaderValue::from_static("http://localhost:3000"),
+                    HeaderValue::from_static("http://localhost:3001"),
+                    HeaderValue::from_static("http://127.0.0.1:3000"),
+                    HeaderValue::from_static("http://127.0.0.1:3001"),
+                ])
+                .allow_credentials(true)
+                .allow_methods([http::Method::GET, http::Method::POST, http::Method::OPTIONS])
+                .allow_headers([
+                    http::header::CONTENT_TYPE,
+                    http::header::ACCEPT,
+                    http::header::ORIGIN,
+                ]),
         );
 
     let addr: SocketAddr = config.bind_addr.parse()?;

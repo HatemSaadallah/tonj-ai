@@ -8,10 +8,11 @@ export default defineConfig({
   plugins: [react()],
   server: {
     host: '0.0.0.0',
+    watch: { usePolling: true },
     proxy: {
-      '/api': apiTarget,
-      '/ws': { target: wsTarget, ws: true },
-      '/healthz': apiTarget,
+      '/api': { target: apiTarget, changeOrigin: true },
+      '/ws': { target: wsTarget.replace(/^ws/, 'http'), ws: true, changeOrigin: true },
+      '/healthz': { target: apiTarget, changeOrigin: true },
     },
   },
 })

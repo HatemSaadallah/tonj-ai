@@ -23,7 +23,7 @@ Then open http://localhost:5173 (Vite proxies /api and /ws to the backend).
 
 ### Docker
 ```bash
-docker compose up --build app-dev frontend-dev mongodb
+docker compose up --build backend-dev frontend-dev mongodb
 ```
 - **http://localhost:3001** – React (Vite dev server with HMR)
 - **http://localhost:3002** – Backend API (direct)

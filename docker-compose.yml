@@ -28,7 +28,7 @@ services:
       timeout: 5s
       retries: 5
 
-  app-dev:
+  backend-dev:
     build:
       context: .
       target: dev
@@ -49,7 +49,7 @@ services:
   frontend-dev:
     build:
       context: .
-      dockerfile: Dockerfile.frontend
+      target: frontend-dev
     restart: unless-stopped
     ports:
       - "3001:5173"
@@ -57,10 +57,12 @@ services:
       - ./frontend:/app
       - tonj-node-modules:/app/node_modules
     environment:
-      - VITE_API_TARGET=http://app-dev:3000
-      - VITE_WS_TARGET=ws://app-dev:3000
+      - VITE_API_TARGET=http://backend-dev:3000
+      - VITE_WS_TARGET=ws://backend-dev:3000
+      - VITE_API_URL=http://localhost:3002
+      - VITE_WS_URL=ws://localhost:3002
     depends_on:
-      - app-dev
+      - backend-dev
 
 volumes:
   mongo_data:
