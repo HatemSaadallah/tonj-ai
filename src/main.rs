@@ -1,8 +1,4 @@
-mod ai;
-mod app;
-mod domain;
-mod infra;
-
+use tonj::{app, infra};
 use axum::{routing::get, Router};
 use std::path::Path;
 use http::header::HeaderValue;

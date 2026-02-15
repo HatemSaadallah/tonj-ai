@@ -4,8 +4,20 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
+[[bin]]
+name = "train"
+path = "src/bin/train.rs"
+
+[[bin]]
+name = "generate_games"
+path = "src/bin/generate_games.rs"
+
 [dependencies]
 anyhow = "1"
+candle-core = "0.8"
+candle-nn = "0.8"
+clap = { version = "4", features = ["derive"] }
+rayon = "1.10"
 async-trait = "0.1"
 argon2 = "0.5"
 axum = { version = "0.7", features = ["macros", "ws", "json"] }

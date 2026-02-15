@@ -1,4 +1,5 @@
 use crate::ai::bots::AiProfile;
+use crate::ai::nn_bot;
 use crate::app::state::WsServerMessage;
 use crate::domain::rules::{GameState, GameStatus, Move, RulesConfig, ZoneTarget};
 use crate::infra::db::MongoRepo;
@@ -9,9 +10,11 @@ use rand::{thread_rng, Rng};
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, RwLock};
+
+const AI_TURN_DELAY_MS: u64 = 3000;
 
 #[derive(Clone)]
 pub struct MatchManager {
@@ -181,6 +184,14 @@ impl MatchManager {
             // Helper: broadcast state, save to DB, and schedule the turn timer.
             macro_rules! broadcast_and_schedule {
                 () => {
+                    // In pvai, AI turns use a 3s delay (so the AI "thinks" before playing)
+                    if mode == "pvai" && state.status == GameStatus::InProgress && state.turn_player == 1 {
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64;
+                        state.turn_deadline_ms = Some(now + AI_TURN_DELAY_MS);
+                    }
                     let _ = events.send(snapshot_message(&state));
                     if let Some(event) = &state.last_event {
                         let _ = events.send(WsServerMessage {
@@ -199,7 +210,6 @@ impl MatchManager {
                         mode: doc.mode.clone(),
                         ai_profile: doc.ai_profile.clone(),
                     }).await;
-                    // Schedule turn timer if game still in progress
                     if let Some(deadline) = state.turn_deadline_ms {
                         schedule_turn_timer(tx_for_timer.clone(), deadline);
                     }
@@ -207,8 +217,20 @@ impl MatchManager {
             }
 
             // Schedule initial timer for the game in progress
-            if let Some(deadline) = state.turn_deadline_ms {
-                schedule_turn_timer(tx_for_timer.clone(), deadline);
+            if state.status == GameStatus::InProgress {
+                let deadline = if mode == "pvai" && state.turn_player == 1 {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    state.turn_deadline_ms = Some(now + AI_TURN_DELAY_MS);
+                    state.turn_deadline_ms
+                } else {
+                    state.turn_deadline_ms
+                };
+                if let Some(d) = deadline {
+                    schedule_turn_timer(tx_for_timer.clone(), d);
+                }
             }
 
             while let Some(cmd) = rx.recv().await {
@@ -246,7 +268,9 @@ impl MatchManager {
                             tracing::warn!(match_id = %match_id, "timer: zero legal moves, skipping");
                             continue;
                         }
-                        let mv = pick_auto_move(&state, player).unwrap_or_else(|| legal[0].clone());
+                        let mv = pick_ai_move(&state, player, doc.ai_profile.as_deref().unwrap_or(""))
+                            .await
+                            .unwrap_or_else(|| legal[0].clone());
                         tracing::info!(match_id = %match_id, mv = ?mv, "auto-play move");
                         if let Err(e) = state.apply_move(player, mv.clone()) {
                             tracing::warn!(match_id = %match_id, error = ?e, mv = ?mv, "auto-play apply_move FAILED");
@@ -334,6 +358,30 @@ fn schedule_turn_timer(tx: mpsc::Sender<MatchCommand>, deadline_ms: u64) {
         }
         let _ = tx.send(MatchCommand::TimerExpired { deadline_ms }).await;
     });
+}
+
+/// Lazily loaded NnBot, shared across matches. None if model not found or load failed.
+static NN_BOT: OnceLock<Option<nn_bot::NnBot>> = OnceLock::new();
+
+fn ensure_nn_bot_loaded() -> Option<&'static nn_bot::NnBot> {
+    let path = std::path::Path::new("assets/models/tonj_policy.safetensors");
+    NN_BOT.get_or_init(|| nn_bot::load_nn_bot(path).ok().flatten()).as_ref()
+}
+
+/// Pick a legal move for auto-play. Uses NnBot when ai_profile is nn_*, else heuristic.
+async fn pick_ai_move(state: &GameState, player: usize, ai_profile: &str) -> Option<Move> {
+    if ai_profile.starts_with("nn_") {
+        if let Some(bot) = ensure_nn_bot_loaded() {
+            let temp = if ai_profile == "nn_hard" { 0.1 } else { 0.5 };
+            let state_clone = state.clone();
+            let bot = bot.clone().with_temperature(temp);
+            return tokio::task::spawn_blocking(move || bot.select_move(&state_clone, player))
+                .await
+                .ok()
+                .flatten();
+        }
+    }
+    Some(pick_auto_move(state, player)?)
 }
 
 /// Pick a legal move for auto-play when the turn timer expires.
