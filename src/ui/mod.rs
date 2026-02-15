@@ -1,1 +1,2 @@
-pub mod leptos_ui;
+pub mod components;
+pub mod pages;
