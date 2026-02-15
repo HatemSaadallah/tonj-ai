@@ -55,6 +55,8 @@ export function Card({ card, faceDown, compact, selected, draggable, onClick, on
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       data-suit={card.suit}
+      data-rank={card.rank}
+      data-deck={card.deck_id}
       draggable={draggable}
       onDragStart={onDragStart}
     >

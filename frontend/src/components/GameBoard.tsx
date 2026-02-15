@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, type DragEvent } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo, type DragEvent } from 'react';
 import type { Card as CardType, GameState } from '../game-types';
 import { Card } from './Card';
 import {
@@ -16,6 +16,14 @@ import {
   getLegalMoves,
   type LegalMove,
 } from '../legal-moves';
+
+/** Flying card animation state */
+interface FlyingCard {
+  card: CardType;
+  fromRect: DOMRect;
+  toZone: string; // data-zone value of the destination
+  id: number;
+}
 
 interface GameBoardProps {
   state: GameState;
@@ -78,6 +86,9 @@ const toZoneTarget = (
 
 export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameBoardProps) {
   const [selectedCard, setSelectedCard] = useState<CardType | null>(null);
+  const [flyingCards, setFlyingCards] = useState<FlyingCard[]>([]);
+  const flyIdRef = useRef(0);
+  const boardRef = useRef<HTMLDivElement>(null);
 
   // Use a ref so dragover/drop handlers always see the current dragged card
   // without waiting for a React re-render.
@@ -92,26 +103,92 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   });
 
   const me = state.players[myIndex];
-  const active = state.players[activePlayer];
-  const isMyTurn = state.turn_player === myIndex;
   const canIDraw = canDrawFromHand(state, activePlayer);
   const canIDiscard = canDiscard(state, activePlayer);
 
-  // Log game state on every render
+  // --- Turn countdown timer (20s, resets on every state change) ---
+  const TURN_TIME = 20;
+  // Derive a fingerprint from state so we can detect changes
+  const stateFingerprint = `${state.turn_player}-${state.players[0]?.reserve?.length}-${state.players[0]?.hand?.length}-${state.players[0]?.waste?.length}-${state.players[1]?.reserve?.length}-${state.players[1]?.hand?.length}-${state.players[1]?.waste?.length}-${state.foundations?.map(f => f.cards.length).join(',')}-${state.houses?.map(h => h.length).join(',')}`;
+
+  // Compute a deadline that resets whenever stateFingerprint changes
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const turnDeadline = useMemo(() => Date.now() + TURN_TIME * 1000, [stateFingerprint]);
+  const [timeLeft, setTimeLeft] = useState(TURN_TIME);
+
+  // Tick the countdown based on deadline
   useEffect(() => {
-    console.log('[GameBoard] render', {
-      myIndex,
-      activePlayer,
-      isMyTurn,
-      turnPlayer: state.turn_player,
-      legalMovesCount: legalMoves.length,
-      legalMoves,
-      activeReserveTop: active?.reserve?.length ? active.reserve[active.reserve.length - 1] : null,
-      activeStagedHand: active?.staged_hand,
-      canIDraw,
-      canIDiscard,
-    });
-  }, [state, myIndex]);
+    if (state.status !== 'InProgress') return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((turnDeadline - Date.now()) / 1000));
+      setTimeLeft(remaining);
+    };
+    tick();
+    const interval = setInterval(tick, 250);
+    return () => clearInterval(interval);
+  }, [turnDeadline, state.status]);
+
+  // Auto-play when timer hits 0: pick any legal move for the active player
+  useEffect(() => {
+    if (timeLeft !== 0 || state.status !== 'InProgress') return;
+    const moves = getLegalMoves(state, state.turn_player);
+    if (moves.length === 0) {
+      onResign();
+      return;
+    }
+    // Prefer foundation plays, then house plays, then draw, then discard
+    const play = moves.find((m) => m.type === 'play' && m.target?.type === 'foundation')
+      ?? moves.find((m) => m.type === 'play')
+      ?? moves.find((m) => m.type === 'draw')
+      ?? moves.find((m) => m.type === 'discard');
+    if (!play) { onResign(); return; }
+
+    if (play.type === 'draw') {
+      onMove(moveDrawFromHand());
+    } else if (play.type === 'discard' && play.card) {
+      onMove(moveDiscardToWaste(play.card));
+    } else if (play.type === 'play' && play.card && play.target) {
+      const target = toZoneTarget(play.target);
+      onMove(movePlay(play.card, target));
+    }
+  }, [timeLeft, state, onMove, onResign]);
+
+  /** Find a card element's bounding rect by searching for it in the board */
+  const getCardRect = useCallback((card: CardType): DOMRect | null => {
+    if (!boardRef.current) return null;
+    const els = boardRef.current.querySelectorAll(
+      `.game-card[data-suit="${card.suit}"][data-rank="${card.rank}"][data-deck="${card.deck_id}"]`
+    );
+    if (els.length > 0) return els[0].getBoundingClientRect();
+    return null;
+  }, []);
+
+  /** Find a zone element's bounding rect */
+  const getZoneRect = useCallback((zone: string): DOMRect | null => {
+    if (!boardRef.current) return null;
+    const el = boardRef.current.querySelector(`[data-zone="${zone}"]`);
+    if (el) return el.getBoundingClientRect();
+    return null;
+  }, []);
+
+  /** Launch a flying card animation, then send the move */
+  const animateAndMove = useCallback((card: CardType, toZone: string, movePayload: unknown) => {
+    const fromRect = getCardRect(card);
+    if (!fromRect) {
+      // Can't find source — just send move immediately
+      onMove(movePayload);
+      return;
+    }
+    const id = ++flyIdRef.current;
+    setFlyingCards((prev) => [...prev, { card, fromRect, toZone, id }]);
+    // Send the move after a short delay so animation starts from source position
+    setTimeout(() => onMove(movePayload), 50);
+  }, [getCardRect, onMove]);
+
+  /** Remove a flying card after animation completes */
+  const removeFlyingCard = useCallback((id: number) => {
+    setFlyingCards((prev) => prev.filter((fc) => fc.id !== id));
+  }, []);
 
   // --- Drag handlers ---
   const handleDragStart = (card: CardType, e: DragEvent<HTMLDivElement>) => {
@@ -168,7 +245,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
       const staged = state.players[ap]?.staged_hand;
       if (staged && cardEq(staged, card)) {
         console.log('[Drop] discard to waste', card);
-        onMove(moveDiscardToWaste(card));
+        animateAndMove(card, `waste-${ap}`, moveDiscardToWaste(card));
       }
       return;
     }
@@ -181,7 +258,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
       const target = toZoneTarget(match.target);
       const payload = movePlay(card, target);
       console.log('[Drop] sending move', JSON.stringify(payload));
-      onMove(payload);
+      animateAndMove(card, zone, payload);
     } else {
       console.warn('[Drop] no matching legal move for zone', zone);
     }
@@ -207,7 +284,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
       const ap = state.turn_player;
       const staged = state.players[ap]?.staged_hand;
       if (staged && cardEq(staged, selectedCard)) {
-        onMove(moveDiscardToWaste(selectedCard));
+        animateAndMove(selectedCard, `waste-${ap}`, moveDiscardToWaste(selectedCard));
         setSelectedCard(null);
       }
       return;
@@ -217,7 +294,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
     const match = movesForCard.find((m) => matchZone(m, zone));
     if (match?.target) {
       const target = toZoneTarget(match.target);
-      onMove(movePlay(selectedCard, target));
+      animateAndMove(selectedCard, zone, movePlay(selectedCard, target));
       setSelectedCard(null);
     }
   };
@@ -234,6 +311,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
 
   // Drag event props for a drop zone
   const dropProps = (zone: DropZone) => ({
+    'data-zone': zone,
     onDragOver: (e: DragEvent<HTMLDivElement>) => handleDragOver(zone, e),
     onDrop: (e: DragEvent<HTMLDivElement>) => handleDrop(zone, e),
     onClick: () => handleZoneClick(zone),
@@ -243,6 +321,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   const wasteDropProps = (playerIdx: number) => {
     const oppWasteZone: DropZone = `opponentWaste:${playerIdx}`;
     return {
+      'data-zone': `waste-${playerIdx}`,
       onDragOver: (e: DragEvent<HTMLDivElement>) => {
         handleDragOver('waste', e);
         handleDragOver(oppWasteZone, e);
@@ -291,7 +370,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   };
 
   return (
-    <div className="game-board" onDragEnd={handleDragEnd} onClick={handleBoardClick}>
+    <div className="game-board" ref={boardRef} onDragEnd={handleDragEnd} onClick={handleBoardClick}>
       {isTonjEvent && (
         <div className="game-tonj-banner">TONJ! Turn stolen.</div>
       )}
@@ -301,7 +380,10 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
           <div className="game-player-label">
             Player 2 ({state.players[1]?.id?.startsWith('AI ') ? state.players[1].id : 'Opponent'})
             {state.turn_player === 1 && state.status === 'InProgress' && (
-              <span className="game-turn-badge game-turn-mine">Active turn</span>
+              <>
+                <span className="game-turn-badge game-turn-mine">Active turn</span>
+                <span className={`game-timer ${timeLeft <= 5 ? 'game-timer-danger' : ''}`}>{timeLeft}s</span>
+              </>
             )}
           </div>
           <div className="game-player-row">
@@ -461,7 +543,10 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
           <div className="game-player-label">
             Player 1 ({state.players[0]?.id?.startsWith('AI ') ? state.players[0].id : 'You'})
             {state.turn_player === 0 && state.status === 'InProgress' && (
-              <span className="game-turn-badge game-turn-mine">Active turn</span>
+              <>
+                <span className="game-turn-badge game-turn-mine">Active turn</span>
+                <span className={`game-timer ${timeLeft <= 5 ? 'game-timer-danger' : ''}`}>{timeLeft}s</span>
+              </>
             )}
           </div>
           <div className="game-player-row">
@@ -542,6 +627,84 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
           <span className="game-disconnected">Connecting...</span>
         )}
       </div>
+
+      {/* Flying card animations */}
+      {flyingCards.map((fc) => (
+        <FlyingCardOverlay
+          key={fc.id}
+          flyingCard={fc}
+          boardRef={boardRef}
+          getZoneRect={getZoneRect}
+          onDone={() => removeFlyingCard(fc.id)}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** Renders an absolutely-positioned card that flies from source to destination */
+function FlyingCardOverlay({
+  flyingCard,
+  boardRef,
+  getZoneRect,
+  onDone,
+}: {
+  flyingCard: FlyingCard;
+  boardRef: React.RefObject<HTMLDivElement | null>;
+  getZoneRect: (zone: string) => DOMRect | null;
+  onDone: () => void;
+}) {
+  const elRef = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<React.CSSProperties>({});
+
+  useEffect(() => {
+    const boardRect = boardRef.current?.getBoundingClientRect();
+    if (!boardRect) { onDone(); return; }
+
+    const from = flyingCard.fromRect;
+    // Start position relative to board
+    const startX = from.left - boardRect.left;
+    const startY = from.top - boardRect.top;
+
+    // Set initial position (no transition)
+    setStyle({
+      position: 'absolute',
+      left: startX,
+      top: startY,
+      width: from.width,
+      height: from.height,
+      zIndex: 100,
+      pointerEvents: 'none',
+      transition: 'none',
+      opacity: 1,
+    });
+
+    // On next frame, find destination and animate
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const toRect = getZoneRect(flyingCard.toZone);
+        if (!toRect || !boardRect) { onDone(); return; }
+
+        const endX = toRect.left - boardRect.left + (toRect.width - from.width) / 2;
+        const endY = toRect.top - boardRect.top + (toRect.height - from.height) / 2;
+
+        setStyle((prev) => ({
+          ...prev,
+          left: endX,
+          top: endY,
+          transition: 'left 0.35s ease-in-out, top 0.35s ease-in-out, opacity 0.1s ease 0.25s',
+        }));
+
+        // Clean up after animation
+        setTimeout(onDone, 400);
+      });
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div ref={elRef} style={style}>
+      <Card card={flyingCard.card} compact />
     </div>
   );
 }
