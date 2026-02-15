@@ -131,6 +131,18 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   const handleDragOver = (zone: DropZone, e: DragEvent<HTMLDivElement>) => {
     const card = draggingCardRef.current;
     if (!card) return;
+
+    // Allow dropping staged hand onto own waste
+    if (zone === 'waste') {
+      const ap = state.turn_player;
+      const staged = state.players[ap]?.staged_hand;
+      if (staged && cardEq(staged, card)) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+      }
+      return;
+    }
+
     const zones = dropZonesForCard(card, legalMovesRef.current);
     if (zones.has(zone)) {
       e.preventDefault();
@@ -147,6 +159,17 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
       card = JSON.parse(e.dataTransfer.getData('application/json'));
     } catch {
       console.warn('[Drop] failed to parse card from dataTransfer');
+      return;
+    }
+
+    // Dropping on own waste = discard
+    if (zone === 'waste') {
+      const ap = state.turn_player;
+      const staged = state.players[ap]?.staged_hand;
+      if (staged && cardEq(staged, card)) {
+        console.log('[Drop] discard to waste', card);
+        onMove(moveDiscardToWaste(card));
+      }
       return;
     }
 
@@ -178,6 +201,18 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
 
   const handleZoneClick = (zone: DropZone) => {
     if (!selectedCard) return;
+
+    // Clicking own waste with staged hand selected = discard
+    if (zone === 'waste') {
+      const ap = state.turn_player;
+      const staged = state.players[ap]?.staged_hand;
+      if (staged && cardEq(staged, selectedCard)) {
+        onMove(moveDiscardToWaste(selectedCard));
+        setSelectedCard(null);
+      }
+      return;
+    }
+
     const movesForCard = legalMovesForCard(selectedCard, legalMoves);
     const match = movesForCard.find((m) => matchZone(m, zone));
     if (match?.target) {
@@ -193,6 +228,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
   };
 
   // No zone highlighting
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const zoneClass = (_zone: DropZone): string => '';
 
 
@@ -202,6 +238,26 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
     onDrop: (e: DragEvent<HTMLDivElement>) => handleDrop(zone, e),
     onClick: () => handleZoneClick(zone),
   });
+
+  // Waste pile: accepts both opponent loading AND own discard
+  const wasteDropProps = (playerIdx: number) => {
+    const oppWasteZone: DropZone = `opponentWaste:${playerIdx}`;
+    return {
+      onDragOver: (e: DragEvent<HTMLDivElement>) => {
+        handleDragOver('waste', e);
+        handleDragOver(oppWasteZone, e);
+      },
+      onDrop: (e: DragEvent<HTMLDivElement>) => {
+        // Try discard first, then opponent loading
+        handleDrop('waste', e);
+        handleDrop(oppWasteZone, e);
+      },
+      onClick: () => {
+        handleZoneClick('waste');
+        handleZoneClick(oppWasteZone);
+      },
+    };
+  };
 
   // Draggable card render helper
   const renderDraggableCard = (card: CardType, compact = true) => {
@@ -240,7 +296,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
         <div className="game-tonj-banner">TONJ! Turn stolen.</div>
       )}
       <div className="game-table">
-        {/* Player 1 area */}
+        {/* Opponent (Player 2) area — Reserve | Waste | Hand  left→right */}
         <div className="game-player-area game-opponent">
           <div className="game-player-label">
             Player 2 ({state.players[1]?.id?.startsWith('AI ') ? state.players[1].id : 'Opponent'})
@@ -248,38 +304,57 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
               <span className="game-turn-badge game-turn-mine">Active turn</span>
             )}
           </div>
-          <div className="game-piles-row">
-            <div
-              className={`game-pile game-reserve ${zoneClass(`opponentReserve:${oppIndex}`)}`}
-              {...dropProps(`opponentReserve:${oppIndex}`)}
-            >
-              {state.players[1]?.reserve?.length ? (
-                <Card card={state.players[1].reserve[state.players[1].reserve.length - 1]} compact />
-              ) : (
-                <div className="game-pile-empty" />
-              )}
+          <div className="game-player-row">
+            {/* Reserve */}
+            <div className="game-player-pile">
+              <div className="game-pile-label">Reserve ({state.players[1]?.reserve?.length ?? 0})</div>
+              <div
+                className={`game-pile game-reserve ${zoneClass(`opponentReserve:${oppIndex}`)}`}
+                {...dropProps(`opponentReserve:${oppIndex}`)}
+              >
+                {state.players[1]?.reserve?.length ? (
+                  state.turn_player === 1
+                    ? renderDraggableCard(state.players[1].reserve[state.players[1].reserve.length - 1])
+                    : <Card card={state.players[1].reserve[state.players[1].reserve.length - 1]} compact onClick={() => handleCardClick(state.players[1].reserve[state.players[1].reserve.length - 1])} />
+                ) : (
+                  <div className="game-pile-empty" />
+                )}
+              </div>
             </div>
-            <div
-              className={`game-pile game-waste ${zoneClass(`opponentWaste:${oppIndex}`)}`}
-              {...dropProps(`opponentWaste:${oppIndex}`)}
-            >
-              {state.players[1]?.waste?.length ? (
-                <Card card={state.players[1].waste[state.players[1].waste.length - 1]} compact />
-              ) : (
-                <div className="game-pile-empty" />
-              )}
+            {/* Waste — accepts opponent loading + own discard */}
+            <div className="game-player-pile">
+              <div className="game-pile-label">Waste ({state.players[1]?.waste?.length ?? 0})</div>
+              <div
+                className="game-pile game-waste"
+                {...wasteDropProps(1)}
+              >
+                {state.players[1]?.waste?.length ? (
+                  <Card card={state.players[1].waste[state.players[1].waste.length - 1]} compact onClick={() => handleCardClick(state.players[1].waste[state.players[1].waste.length - 1])} />
+                ) : (
+                  <div className="game-pile-empty" />
+                )}
+              </div>
             </div>
-          </div>
-          <div className="game-available-cards">
-            {state.turn_player === 1 && state.players[1]?.reserve?.length
-              ? renderDraggableCard(state.players[1].reserve[state.players[1].reserve.length - 1])
-              : null}
-            {state.turn_player === 1 && state.players[1]?.staged_hand
-              ? renderDraggableCard(state.players[1].staged_hand)
-              : null}
-          </div>
-          <div className="game-counts">
-            Reserve: {state.players[1]?.reserve?.length ?? 0} | Hand: {state.players[1]?.hand?.length ?? 0} | Waste: {state.players[1]?.waste?.length ?? 0}
+            {/* Hand (staged card or draw pile) */}
+            <div className="game-player-pile">
+              <div className="game-pile-label">Hand ({state.players[1]?.hand?.length ?? 0})</div>
+              <div className="game-pile game-hand-pile">
+                {state.players[1]?.staged_hand ? (
+                  state.turn_player === 1
+                    ? renderDraggableCard(state.players[1].staged_hand)
+                    : <Card card={state.players[1].staged_hand} compact onClick={() => handleCardClick(state.players[1].staged_hand!)} />
+                ) : state.players[1]?.hand?.length ? (
+                  <Card
+                    card={{ suit: 'Spades', rank: 'Ace', deck_id: 99 }}
+                    faceDown
+                    compact
+                    onClick={canIDraw && state.turn_player === 1 ? () => onMove(moveDrawFromHand()) : undefined}
+                  />
+                ) : (
+                  <div className="game-pile-empty" />
+                )}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -345,7 +420,7 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
           </div>
         </div>
 
-        {/* Player 0 area */}
+        {/* Player 1 (You) area — Reserve | Waste | Hand  left→right */}
         <div className="game-player-area game-me">
           <div className="game-player-label">
             Player 1 ({state.players[0]?.id?.startsWith('AI ') ? state.players[0].id : 'You'})
@@ -353,32 +428,54 @@ export function GameBoard({ state, myIndex, connected, onMove, onResign }: GameB
               <span className="game-turn-badge game-turn-mine">Active turn</span>
             )}
           </div>
-          <div className="game-piles-row">
-            <div className="game-pile game-reserve">
-              {state.players[0]?.reserve?.length ? (
-                <Card card={state.players[0].reserve[state.players[0].reserve.length - 1]} compact />
-              ) : (
-                <div className="game-pile-empty" />
-              )}
+          <div className="game-player-row">
+            {/* Reserve */}
+            <div className="game-player-pile">
+              <div className="game-pile-label">Reserve ({state.players[0]?.reserve?.length ?? 0})</div>
+              <div className="game-pile game-reserve">
+                {state.players[0]?.reserve?.length ? (
+                  state.turn_player === 0
+                    ? renderDraggableCard(state.players[0].reserve[state.players[0].reserve.length - 1])
+                    : <Card card={state.players[0].reserve[state.players[0].reserve.length - 1]} compact onClick={() => handleCardClick(state.players[0].reserve[state.players[0].reserve.length - 1])} />
+                ) : (
+                  <div className="game-pile-empty" />
+                )}
+              </div>
             </div>
-            <div className="game-pile game-waste">
-              {state.players[0]?.waste?.length ? (
-                <Card card={state.players[0].waste[state.players[0].waste.length - 1]} compact />
-              ) : (
-                <div className="game-pile-empty" />
-              )}
+            {/* Waste — accepts opponent loading + own discard */}
+            <div className="game-player-pile">
+              <div className="game-pile-label">Waste ({state.players[0]?.waste?.length ?? 0})</div>
+              <div
+                className="game-pile game-waste"
+                {...wasteDropProps(0)}
+              >
+                {state.players[0]?.waste?.length ? (
+                  <Card card={state.players[0].waste[state.players[0].waste.length - 1]} compact onClick={() => handleCardClick(state.players[0].waste[state.players[0].waste.length - 1])} />
+                ) : (
+                  <div className="game-pile-empty" />
+                )}
+              </div>
             </div>
-          </div>
-          <div className="game-available-cards">
-            {state.turn_player === 0 && state.players[0]?.reserve?.length
-              ? renderDraggableCard(state.players[0].reserve[state.players[0].reserve.length - 1])
-              : null}
-            {state.turn_player === 0 && state.players[0]?.staged_hand
-              ? renderDraggableCard(state.players[0].staged_hand)
-              : null}
-          </div>
-          <div className="game-counts">
-            Reserve: {state.players[0]?.reserve?.length ?? 0} | Hand: {state.players[0]?.hand?.length ?? 0} | Waste: {state.players[0]?.waste?.length ?? 0}
+            {/* Hand (staged card or draw pile) */}
+            <div className="game-player-pile">
+              <div className="game-pile-label">Hand ({state.players[0]?.hand?.length ?? 0})</div>
+              <div className="game-pile game-hand-pile">
+                {state.players[0]?.staged_hand ? (
+                  state.turn_player === 0
+                    ? renderDraggableCard(state.players[0].staged_hand)
+                    : <Card card={state.players[0].staged_hand} compact onClick={() => handleCardClick(state.players[0].staged_hand!)} />
+                ) : state.players[0]?.hand?.length ? (
+                  <Card
+                    card={{ suit: 'Spades', rank: 'Ace', deck_id: 99 }}
+                    faceDown
+                    compact
+                    onClick={canIDraw && state.turn_player === 0 ? () => onMove(moveDrawFromHand()) : undefined}
+                  />
+                ) : (
+                  <div className="game-pile-empty" />
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </div>
