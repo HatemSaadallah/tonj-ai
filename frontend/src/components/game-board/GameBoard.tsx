@@ -1,0 +1,145 @@
+import { useRef, useState, useEffect, useCallback } from 'react';
+import type { LegalMove } from '../../legal-moves';
+import { getLegalMoves, canDrawFromHand, canDiscard, reserveHasPlay } from '../../legal-moves';
+import { moveDrawFromHand, moveDiscardToWaste } from '../../moves';
+import { playCardDraw, playCardDiscard, playTonj } from '../../sounds';
+import type { GameBoardProps } from './types';
+import { useTurnTimer } from './useTurnTimer';
+import { useCardAnimation } from './useCardAnimation';
+import { useDragAndDrop } from './useDragAndDrop';
+import { useCardInteraction } from './useCardInteraction';
+import { PlayerArea } from './PlayerArea';
+import { CenterArea } from './CenterArea';
+import { FlyingCardOverlay } from './FlyingCardOverlay';
+
+export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps) {
+  const boardRef = useRef<HTMLDivElement>(null);
+  const legalMovesRef = useRef<LegalMove[]>([]);
+
+  const activePlayer = state.turn_player;
+  const legalMoves = getLegalMoves(state, activePlayer);
+  useEffect(() => {
+    legalMovesRef.current = legalMoves;
+  });
+
+  const me = state.players[myIndex];
+  const canIDraw = canDrawFromHand(state, activePlayer);
+  const canIDiscard = canDiscard(state, activePlayer);
+  const reserveBlocks = reserveHasPlay(state, activePlayer);
+
+  // Notification banner (e.g. "Reserve still has a valid move")
+  const [notification, setNotification] = useState<string | null>(null);
+  const notifTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  const showNotification = useCallback((msg: string) => {
+    setNotification(msg);
+    if (notifTimer.current) clearTimeout(notifTimer.current);
+    notifTimer.current = setTimeout(() => setNotification(null), 3000);
+  }, []);
+
+  const handleReserveBlocked = useCallback(() => {
+    showNotification('Reserve still has a valid move — play it first!');
+  }, [showNotification]);
+
+  // Hooks
+  const timeLeft = useTurnTimer(state);
+  const { flyingCards, animateAndMove, removeFlyingCard, getZoneRect } = useCardAnimation(boardRef, onMove);
+  const { handleDragStart, handleDragEnd, handleDragOver, handleDrop } = useDragAndDrop(
+    state, legalMovesRef, legalMoves, animateAndMove, (c) => interaction.setSelectedCard(c),
+  );
+  const interaction = useCardInteraction(state, legalMoves, animateAndMove);
+
+  // Detect Tonj event
+  const lastEvent = state.last_event as Record<string, unknown> | null;
+  const isTonjEvent = lastEvent && typeof lastEvent === 'object' && 'Tonj' in lastEvent;
+  const prevTonjRef = useRef(false);
+  useEffect(() => {
+    if (isTonjEvent && !prevTonjRef.current) playTonj();
+    prevTonjRef.current = !!isTonjEvent;
+  }, [isTonjEvent]);
+
+  const oppIndex = 1 - myIndex;
+
+  // Shared prop bundles for PlayerArea and CenterArea
+  const sharedProps = {
+    renderDraggableCard: interaction.renderDraggableCard,
+    handleCardClick: interaction.handleCardClick,
+    handleDragStart,
+    zoneClass: interaction.zoneClass,
+    dropProps: interaction.dropProps,
+    wasteDropProps: interaction.wasteDropProps,
+    handleDragOver,
+    handleDrop,
+  };
+
+  return (
+    <div className="game-board" ref={boardRef} onDragEnd={handleDragEnd} onClick={interaction.handleBoardClick}>
+      {isTonjEvent && <div className="game-tonj-banner">TONJ! Turn stolen.</div>}
+      {notification && <div className="game-notification">{notification}</div>}
+
+      <div className="game-table">
+        {/* Opponent area */}
+        <PlayerArea
+          state={state}
+          playerIdx={1}
+          oppIndex={oppIndex}
+          isMe={myIndex === 1}
+          timeLeft={timeLeft}
+          canIDraw={canIDraw}
+          reserveBlocks={reserveBlocks}
+          onReserveBlocked={handleReserveBlocked}
+          onMove={onMove}
+          {...sharedProps}
+        />
+
+        {/* Center: houses + foundations */}
+        <CenterArea state={state} {...sharedProps} />
+
+        {/* My area */}
+        <PlayerArea
+          state={state}
+          playerIdx={0}
+          oppIndex={oppIndex}
+          isMe={myIndex === 0}
+          timeLeft={timeLeft}
+          canIDraw={canIDraw}
+          reserveBlocks={reserveBlocks}
+          onReserveBlocked={handleReserveBlocked}
+          onMove={onMove}
+          {...sharedProps}
+        />
+      </div>
+
+      <div className="game-actions">
+        {canIDraw && (
+          <button
+            className="game-btn game-btn-draw"
+            onClick={() => { playCardDraw(); onMove(moveDrawFromHand()); }}
+          >
+            Draw
+          </button>
+        )}
+        {canIDiscard && me?.staged_hand && (
+          <button
+            className="game-btn game-btn-discard"
+            onClick={() => { playCardDiscard(); onMove(moveDiscardToWaste(me.staged_hand!)); }}
+          >
+            Discard to Waste
+          </button>
+        )}
+        {!connected && <span className="game-disconnected">Connecting...</span>}
+      </div>
+
+      {/* Flying card animations */}
+      {flyingCards.map((fc) => (
+        <FlyingCardOverlay
+          key={fc.id}
+          flyingCard={fc}
+          boardRef={boardRef}
+          getZoneRect={getZoneRect}
+          onDone={() => removeFlyingCard(fc.id)}
+        />
+      ))}
+    </div>
+  );
+}

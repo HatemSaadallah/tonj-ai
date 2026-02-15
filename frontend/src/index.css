@@ -367,3 +367,20 @@ select, input { color: #f8fafc; background: #0f172a; }
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
 }
+
+/* Notification banner */
+.game-notification {
+  background: #f59e0b;
+  color: #1a1a2e;
+  font-weight: 700;
+  font-size: 0.95rem;
+  text-align: center;
+  padding: 8px 16px;
+  border-radius: 8px;
+  margin-bottom: 8px;
+  animation: notif-slide-in 0.3s ease-out;
+}
+@keyframes notif-slide-in {
+  from { opacity: 0; transform: translateY(-10px); }
+  to { opacity: 1; transform: translateY(0); }
+}

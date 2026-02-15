@@ -13,7 +13,6 @@ export interface GameBoardProps {
   myIndex: number;
   connected: boolean;
   onMove: (payload: unknown) => void;
-  onResign: () => void;
 }
 
 /** Encode a drop zone as a string for matching. */

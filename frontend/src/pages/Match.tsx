@@ -38,10 +38,6 @@ export function Match() {
     send('play_move', payload);
   };
 
-  const handleResign = () => {
-    send('resign', null);
-  };
-
   if (!matchId) {
     return (
       <section>
@@ -78,7 +74,6 @@ export function Match() {
           myIndex={validIndex}
           connected={connected}
           onMove={handleMove}
-          onResign={handleResign}
         />
       ) : (
         <div className="rounded-xl table p-8 text-center text-slate-300">

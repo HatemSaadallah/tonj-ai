@@ -13,6 +13,8 @@ interface PlayerAreaProps {
   isMe: boolean;
   timeLeft: number;
   canIDraw: boolean;
+  reserveBlocks: boolean;
+  onReserveBlocked: () => void;
   renderDraggableCard: (
     card: CardType,
     CardComp: typeof Card,
@@ -44,6 +46,8 @@ export function PlayerArea({
   isMe,
   timeLeft,
   canIDraw,
+  reserveBlocks,
+  onReserveBlocked,
   renderDraggableCard,
   handleCardClick,
   handleDragStart,
@@ -123,8 +127,15 @@ export function PlayerArea({
                 faceDown
                 compact
                 onClick={
-                  canIDraw && isActiveTurn
-                    ? () => { playCardDraw(); onMove(moveDrawFromHand()); }
+                  isActiveTurn
+                    ? () => {
+                        if (reserveBlocks) {
+                          onReserveBlocked();
+                        } else if (canIDraw) {
+                          playCardDraw();
+                          onMove(moveDrawFromHand());
+                        }
+                      }
                     : undefined
                 }
               />

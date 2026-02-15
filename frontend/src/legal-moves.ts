@@ -23,15 +23,37 @@ const SUIT_COLOR: Record<string, string> = {
   Hearts: 'red',
 };
 
+/** Check if a card has any legal play on the board. */
+function cardHasAnyPlay(state: GameState, card: Card, playerIndex: number): boolean {
+  const oppIndex = 1 - playerIndex;
+  for (let i = 0; i < (state.foundations?.length || 0); i++) {
+    if (canPlayToFoundation(state, card, i)) return true;
+  }
+  for (let i = 0; i < (state.houses?.length || 0); i++) {
+    if (canPlayToHouse(state, card, i)) return true;
+  }
+  if (canLoadOpponentReserve(state, card, oppIndex)) return true;
+  if (canLoadOpponentWaste(state, card, oppIndex)) return true;
+  return false;
+}
+
+/** Whether the reserve top card still has a valid play (blocks drawing). */
+export function reserveHasPlay(state: GameState, playerIndex: number): boolean {
+  const p = state.players[playerIndex];
+  if (!p?.reserve?.length) return false;
+  const reserveTop = p.reserve[p.reserve.length - 1];
+  return cardHasAnyPlay(state, reserveTop, playerIndex);
+}
+
 export function canDrawFromHand(state: GameState, playerIndex: number): boolean {
   if (state.status !== 'InProgress' || state.turn_player !== playerIndex) {
     return false;
   }
   const p = state.players[playerIndex];
-  return (
-    !p.staged_hand &&
-    (p.hand.length > 0 || (p.waste.length > 0 && p.hand.length === 0))
-  );
+  if (p.staged_hand) return false;
+  // Must play reserve first if it has any legal move
+  if (reserveHasPlay(state, playerIndex)) return false;
+  return p.hand.length > 0 || (p.waste.length > 0 && p.hand.length === 0);
 }
 
 export function canDiscard(state: GameState, playerIndex: number): boolean {
