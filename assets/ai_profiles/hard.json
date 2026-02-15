@@ -1,0 +1,7 @@
+{
+  "name": "hard",
+  "max_iterations": 1400,
+  "exploration_c": 1.6,
+  "rollout_depth": 26,
+  "mistake_rate": 0.08
+}

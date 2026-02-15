@@ -1,0 +1,7 @@
+{
+  "name": "easy",
+  "max_iterations": 200,
+  "exploration_c": 1.0,
+  "rollout_depth": 10,
+  "mistake_rate": 0.35
+}

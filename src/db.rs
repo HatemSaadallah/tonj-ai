@@ -1,0 +1,120 @@
+use crate::models::{AppConfig, MatchDocument, Session, User};
+use chrono::{Duration, Utc};
+use futures::TryStreamExt;
+use mongodb::bson::doc;
+use mongodb::{options::ClientOptions, Client, Collection, Database};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct MongoRepo {
+    pub db: Database,
+    pub users: Collection<User>,
+    pub sessions: Collection<Session>,
+    pub matches: Collection<MatchDocument>,
+}
+
+impl MongoRepo {
+    pub async fn connect(config: &AppConfig) -> anyhow::Result<Self> {
+        let mut client_options = ClientOptions::parse(&config.mongo_uri).await?;
+        client_options.app_name = Some("tonj".to_string());
+        let client = Client::with_options(client_options)?;
+        let db = client.database(&config.mongo_db);
+        let users = db.collection::<User>("users");
+        let sessions = db.collection::<Session>("sessions");
+        let matches = db.collection::<MatchDocument>("matches");
+        Ok(Self {
+            db,
+            users,
+            sessions,
+            matches,
+        })
+    }
+
+    pub async fn create_user(&self, email: &str, password_hash: &str) -> anyhow::Result<User> {
+        let user = User {
+            _id: Uuid::new_v4(),
+            email: email.to_lowercase(),
+            password_hash: password_hash.to_string(),
+            created_at: Utc::now(),
+        };
+        self.users.insert_one(&user, None).await?;
+        Ok(user)
+    }
+
+    pub async fn find_user_by_email(&self, email: &str) -> anyhow::Result<Option<User>> {
+        let user = self
+            .users
+            .find_one(doc! { "email": email.to_lowercase() }, None)
+            .await?;
+        Ok(user)
+    }
+
+    pub async fn create_session(&self, user_id: Uuid) -> anyhow::Result<Session> {
+        let session = Session {
+            _id: Uuid::new_v4(),
+            user_id,
+            expires_at: Utc::now() + Duration::days(7),
+        };
+        self.sessions.insert_one(&session, None).await?;
+        Ok(session)
+    }
+
+    pub async fn get_session(&self, session_id: Uuid) -> anyhow::Result<Option<Session>> {
+        Ok(self
+            .sessions
+            .find_one(doc! { "_id": session_id }, None)
+            .await?)
+    }
+
+    pub async fn delete_session(&self, session_id: Uuid) -> anyhow::Result<()> {
+        self.sessions.delete_one(doc! { "_id": session_id }, None).await?;
+        Ok(())
+    }
+
+    pub async fn save_match(&self, doc: &MatchDocument) -> anyhow::Result<()> {
+        self.matches
+            .replace_one(
+                doc! { "_id": doc._id },
+                doc,
+                mongodb::options::ReplaceOptions::builder()
+                    .upsert(true)
+                    .build(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn get_match(&self, match_id: Uuid) -> anyhow::Result<Option<MatchDocument>> {
+        Ok(self
+            .matches
+            .find_one(doc! { "_id": match_id }, None)
+            .await?)
+    }
+
+    pub async fn list_matches_for_user(&self, user_id: Uuid) -> anyhow::Result<Vec<MatchDocument>> {
+        let mut cursor = self
+            .matches
+            .find(doc! { "players": user_id }, None)
+            .await?;
+        let mut out = Vec::new();
+        while let Some(doc) = cursor.try_next().await? {
+            out.push(doc);
+        }
+        Ok(out)
+    }
+
+    pub async fn find_match_by_invite(&self, code: &str) -> anyhow::Result<Option<MatchDocument>> {
+        Ok(self
+            .matches
+            .find_one(doc! { "invite_code": code }, None)
+            .await?)
+    }
+}
+
+pub fn parse_session_cookie(cookie: &str) -> Option<Uuid> {
+    Uuid::parse_str(cookie).ok()
+}
+
+pub fn session_cookie_value(session_id: Uuid) -> String {
+    session_id.to_string()
+}

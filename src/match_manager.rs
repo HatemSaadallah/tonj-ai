@@ -1,0 +1,276 @@
+use crate::ai::{AiProfile, Bot, HeuristicBot, IsmctsBot};
+use crate::db::MongoRepo;
+use crate::models::{MatchDocument, WsServerMessage};
+use crate::rules::{GameState, Move, RulesConfig};
+use chrono::Utc;
+use rand::distributions::Alphanumeric;
+use rand::{thread_rng, Rng};
+use serde_json::json;
+use std::collections::HashMap;
+use std::fs;
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc, RwLock};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct MatchManager {
+    repo: MongoRepo,
+    matches: Arc<RwLock<HashMap<Uuid, MatchHandle>>>,
+}
+
+#[derive(Clone)]
+pub struct MatchHandle {
+    pub tx: mpsc::Sender<MatchCommand>,
+    pub events: broadcast::Sender<WsServerMessage>,
+}
+
+#[derive(Debug)]
+pub enum MatchCommand {
+    Join { user_id: Uuid },
+    UpdatePlayers { players: Vec<Uuid> },
+    PlayerMove { user_id: Uuid, mv: Move },
+    GetState { reply: tokio::sync::oneshot::Sender<GameState> },
+}
+
+impl MatchManager {
+    pub fn new(repo: MongoRepo) -> Self {
+        Self {
+            repo,
+            matches: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub async fn create_match(
+        &self,
+        user_id: Uuid,
+        mode: String,
+        difficulty: Option<String>,
+    ) -> anyhow::Result<MatchDocument> {
+        let invite_code = random_code();
+        let ai_profile = if mode == "pvai" { difficulty } else { None };
+        let mut players = vec![user_id];
+        let other_id = if mode == "pvai" {
+            let ai_id = Uuid::new_v4();
+            players.push(ai_id);
+            ai_id
+        } else {
+            Uuid::nil()
+        };
+        let game = GameState::new(
+            &players[0].to_string(),
+            &other_id.to_string(),
+            RulesConfig::default(),
+        );
+        let doc = MatchDocument {
+            _id: Uuid::new_v4(),
+            status: if mode == "pvai" {
+                "active".to_string()
+            } else {
+                "waiting".to_string()
+            },
+            players,
+            invite_code,
+            state_json: serde_json::to_string(&game)?,
+            updated_at: Utc::now(),
+            winner: None,
+            mode,
+            ai_profile,
+        };
+        self.repo.save_match(&doc).await?;
+        if doc.mode == "pvai" {
+            self.spawn_if_needed(doc.clone()).await?;
+        }
+        Ok(doc)
+    }
+
+    pub async fn join_match(
+        &self,
+        user_id: Uuid,
+        invite_code: &str,
+    ) -> anyhow::Result<MatchDocument> {
+        let mut doc = self
+            .repo
+            .find_match_by_invite(invite_code)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("not found"))?;
+        if !doc.players.contains(&user_id) && doc.players.len() < 2 {
+            doc.players.push(user_id);
+            doc.status = "active".to_string();
+            doc.updated_at = Utc::now();
+            let mut state: GameState =
+                serde_json::from_str(&doc.state_json).unwrap_or_else(|_| {
+                    GameState::new("p1", "p2", RulesConfig::default())
+                });
+            if state.players[1].id == Uuid::nil().to_string() {
+                state.players[1].id = user_id.to_string();
+                doc.state_json = serde_json::to_string(&state)?;
+            }
+            self.repo.save_match(&doc).await?;
+            if let Some(handle) = self.matches.read().await.get(&doc._id).cloned() {
+                let _ = handle
+                    .tx
+                    .send(MatchCommand::UpdatePlayers {
+                        players: doc.players.clone(),
+                    })
+                    .await;
+            }
+        }
+        self.spawn_if_needed(doc.clone()).await?;
+        Ok(doc)
+    }
+
+    pub async fn get_match(&self, match_id: Uuid) -> anyhow::Result<MatchDocument> {
+        let doc = self
+            .repo
+            .get_match(match_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("not found"))?;
+        self.spawn_if_needed(doc.clone()).await?;
+        Ok(doc)
+    }
+
+    pub async fn handle_for(&self, match_id: Uuid) -> anyhow::Result<MatchHandle> {
+        if let Some(handle) = self.matches.read().await.get(&match_id).cloned() {
+            return Ok(handle);
+        }
+        let doc = self
+            .repo
+            .get_match(match_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("not found"))?;
+        self.spawn_if_needed(doc.clone()).await?;
+        let handle = self
+            .matches
+            .read()
+            .await
+            .get(&doc._id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("spawn failed"))?;
+        Ok(handle)
+    }
+
+    async fn spawn_if_needed(&self, doc: MatchDocument) -> anyhow::Result<()> {
+        if self.matches.read().await.contains_key(&doc._id) {
+            return Ok(());
+        }
+        let (tx, mut rx) = mpsc::channel::<MatchCommand>(64);
+        let (events, _) = broadcast::channel::<WsServerMessage>(128);
+        let repo = self.repo.clone();
+        let handle = MatchHandle { tx, events };
+        self.matches
+            .write()
+            .await
+            .insert(doc._id, handle.clone());
+
+        tokio::spawn(async move {
+            let mut state: GameState =
+                serde_json::from_str(&doc.state_json).unwrap_or_else(|_| {
+                    GameState::new("p1", "p2", RulesConfig::default())
+                });
+            let mut players = doc.players.clone();
+            let ai_profile = doc.ai_profile.clone();
+            let mode = doc.mode.clone();
+            let ai_bot: Option<IsmctsBot> = ai_profile
+                .as_ref()
+                .and_then(|profile| load_profile(profile).ok())
+                .map(|profile| IsmctsBot { profile });
+            let baseline = HeuristicBot;
+
+            while let Some(cmd) = rx.recv().await {
+                match cmd {
+                    MatchCommand::Join { .. } => {
+                        let _ = events.send(snapshot_message(&state));
+                    }
+                    MatchCommand::UpdatePlayers { players: updated } => {
+                        players = updated;
+                        if players.len() == 2 {
+                            state.players[1].id = players[1].to_string();
+                        }
+                        let _ = events.send(snapshot_message(&state));
+                    }
+                    MatchCommand::GetState { reply } => {
+                        let _ = reply.send(state.clone());
+                    }
+                    MatchCommand::PlayerMove { user_id, mv } => {
+                        let player = players
+                            .iter()
+                            .position(|id| *id == user_id)
+                            .unwrap_or(usize::MAX);
+                        if player == usize::MAX {
+                            let _ = events.send(WsServerMessage {
+                                kind: "error".to_string(),
+                                payload: json!({ "reason": "unknown player" }),
+                            });
+                            continue;
+                        }
+                        if player != state.turn_player {
+                            let _ = events.send(WsServerMessage {
+                                kind: "error".to_string(),
+                                payload: json!({ "reason": "not your turn" }),
+                            });
+                            continue;
+                        }
+                        if state.apply_move(player, mv.clone()).is_ok() {
+                            let _ = events.send(snapshot_message(&state));
+                            if let Some(event) = &state.last_event {
+                                let _ = events.send(WsServerMessage {
+                                    kind: "match_event".to_string(),
+                                    payload: serde_json::to_value(event).unwrap_or(json!({})),
+                                });
+                            }
+                            if mode == "pvai" && state.turn_player == 1 {
+                                let ai_move = if let Some(bot) = &ai_bot {
+                                    bot.select_move(&state, 1)
+                                } else {
+                                    baseline.select_move(&state, 1)
+                                };
+                                if let Some(ai_mv) = ai_move {
+                                    let _ = state.apply_move(1, ai_mv);
+                                    let _ = events.send(snapshot_message(&state));
+                                }
+                            }
+                            let _ = repo.save_match(&MatchDocument {
+                                _id: doc._id,
+                                status: if players.len() == 2 {
+                                    "active".to_string()
+                                } else {
+                                    doc.status.clone()
+                                },
+                                players: players.clone(),
+                                invite_code: doc.invite_code.clone(),
+                                state_json: serde_json::to_string(&state).unwrap_or_default(),
+                                updated_at: Utc::now(),
+                                winner: doc.winner,
+                                mode: doc.mode.clone(),
+                                ai_profile: doc.ai_profile.clone(),
+                            })
+                            .await;
+                        }
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+fn snapshot_message(state: &GameState) -> WsServerMessage {
+    WsServerMessage {
+        kind: "match_state".to_string(),
+        payload: serde_json::to_value(state).unwrap_or(json!({})),
+    }
+}
+
+fn random_code() -> String {
+    thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(6)
+        .map(char::from)
+        .collect()
+}
+
+fn load_profile(name: &str) -> anyhow::Result<AiProfile> {
+    let data = fs::read_to_string(format!("assets/ai_profiles/{name}.json"))?;
+    let profile = serde_json::from_str::<AiProfile>(&data)?;
+    Ok(profile)
+}

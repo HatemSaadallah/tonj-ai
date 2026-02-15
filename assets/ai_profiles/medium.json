@@ -1,0 +1,7 @@
+{
+  "name": "medium",
+  "max_iterations": 600,
+  "exploration_c": 1.3,
+  "rollout_depth": 18,
+  "mistake_rate": 0.2
+}

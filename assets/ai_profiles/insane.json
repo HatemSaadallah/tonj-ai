@@ -1,0 +1,7 @@
+{
+  "name": "insane",
+  "max_iterations": 3000,
+  "exploration_c": 2.0,
+  "rollout_depth": 36,
+  "mistake_rate": 0.02
+}
