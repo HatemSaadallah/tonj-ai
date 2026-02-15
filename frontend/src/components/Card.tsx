@@ -30,15 +30,16 @@ interface CardProps {
   compact?: boolean;
   selected?: boolean;
   draggable?: boolean;
+  highlightError?: boolean;
   onClick?: () => void;
   onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
 }
 
-export function Card({ card, faceDown, compact, selected, draggable, onClick, onDragStart }: CardProps) {
+export function Card({ card, faceDown, compact, selected, draggable, highlightError, onClick, onDragStart }: CardProps) {
   if (faceDown) {
     return (
       <div
-        className={`game-card game-card-facedown ${compact ? 'game-card-compact' : ''} ${onClick ? 'game-card-clickable' : ''} ${selected ? 'game-card-selected' : ''}`}
+        className={`game-card game-card-facedown ${compact ? 'game-card-compact' : ''} ${onClick ? 'game-card-clickable' : ''} ${selected ? 'game-card-selected' : ''} ${highlightError ? 'game-card-tonj-highlight' : ''}`}
         onClick={onClick}
         role={onClick ? 'button' : undefined}
       >
@@ -51,7 +52,7 @@ export function Card({ card, faceDown, compact, selected, draggable, onClick, on
 
   return (
     <div
-      className={`game-card ${compact ? 'game-card-compact' : ''} ${onClick || draggable ? 'game-card-clickable' : ''} ${selected ? 'game-card-selected' : ''} ${draggable ? 'game-card-draggable' : ''}`}
+      className={`game-card ${compact ? 'game-card-compact' : ''} ${onClick || draggable ? 'game-card-clickable' : ''} ${selected ? 'game-card-selected' : ''} ${draggable ? 'game-card-draggable' : ''} ${highlightError ? 'game-card-tonj-highlight' : ''}`}
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       data-suit={card.suit}

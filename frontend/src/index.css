@@ -279,7 +279,12 @@ select, input { color: #f8fafc; background: #0f172a; }
 }
 .game-card-compact { width: 48px; height: 66px; font-size: 0.8rem; }
 .game-card-clickable { cursor: pointer; }
-.game-card-clickable:hover { transform: translateY(-4px); box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
+.game-card-clickable:hover { filter: brightness(1.05); }
+.game-card-tonj-highlight {
+  box-shadow: 0 0 0 3px #ef4444;
+  background: rgba(239, 68, 68, 0.15);
+}
+
 .game-card-selected { transform: translateY(-8px); box-shadow: 0 0 0 3px #fbbf24; }
 .game-card-draggable { cursor: grab; }
 .game-card-draggable:active { cursor: grabbing; opacity: 0.7; }

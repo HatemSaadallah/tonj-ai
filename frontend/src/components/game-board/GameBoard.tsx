@@ -1,8 +1,9 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
 import type { LegalMove } from '../../legal-moves';
-import { getLegalMoves, canDrawFromHand, canDiscard, reserveHasPlay } from '../../legal-moves';
+import { getLegalMoves, canDrawFromHand, canDiscard, reserveHasPlay, getFoundationPlayableCards, cardEquals } from '../../legal-moves';
 import { moveDrawFromHand, moveDiscardToWaste } from '../../moves';
 import { playCardDraw, playCardDiscard, playTonj } from '../../sounds';
+import type { Card as CardType } from '../../game-types';
 import type { GameBoardProps } from './types';
 import { useTurnTimer } from './useTurnTimer';
 import { useCardAnimation } from './useCardAnimation';
@@ -29,7 +30,7 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
 
   // Notification banner (e.g. "Reserve still has a valid move")
   const [notification, setNotification] = useState<string | null>(null);
-  const notifTimer = useRef<ReturnType<typeof setTimeout>>();
+  const notifTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showNotification = useCallback((msg: string) => {
     setNotification(msg);
@@ -44,11 +45,6 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
   // Hooks
   const timeLeft = useTurnTimer(state);
   const { flyingCards, animateAndMove, removeFlyingCard, getZoneRect } = useCardAnimation(boardRef, onMove);
-  const { handleDragStart, handleDragEnd, handleDragOver, handleDrop } = useDragAndDrop(
-    state, legalMovesRef, legalMoves, animateAndMove, (c) => interaction.setSelectedCard(c),
-  );
-  const interaction = useCardInteraction(state, legalMoves, animateAndMove);
-
   // Detect Tonj event
   const lastEvent = state.last_event as Record<string, unknown> | null;
   const isTonjEvent = lastEvent && typeof lastEvent === 'object' && 'Tonj' in lastEvent;
@@ -57,6 +53,26 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
     if (isTonjEvent && !prevTonjRef.current) playTonj();
     prevTonjRef.current = !!isTonjEvent;
   }, [isTonjEvent]);
+
+  // When Tonj: highlight the card(s) that should have gone to foundation
+  const tonjHighlightCards = (() => {
+    if (!isTonjEvent || !lastEvent?.Tonj) return null;
+    const tonjData = lastEvent.Tonj as { player?: number };
+    const tonjBeneficiary = typeof tonjData?.player === 'number' ? tonjData.player : null;
+    if (tonjBeneficiary == null) return null;
+    const tonjVictim = 1 - tonjBeneficiary;
+    return getFoundationPlayableCards(state, tonjVictim);
+  })();
+  const isTonjCard = useCallback(
+    (card: CardType) =>
+      tonjHighlightCards?.some((c) => cardEquals(c, card)) ?? false,
+    [tonjHighlightCards],
+  );
+
+  const interaction = useCardInteraction(state, legalMoves, animateAndMove, isTonjCard);
+  const { handleDragStart, handleDragEnd, handleDragOver, handleDrop } = useDragAndDrop(
+    state, legalMovesRef, legalMoves, animateAndMove, (c) => interaction.setSelectedCard(c),
+  );
 
   const oppIndex = 1 - myIndex;
 
@@ -70,6 +86,7 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
     wasteDropProps: interaction.wasteDropProps,
     handleDragOver,
     handleDrop,
+    isTonjCard,
   };
 
   return (

@@ -8,11 +8,13 @@ import { cardEq, legalMovesForCard, matchZone, toZoneTarget } from './moveHelper
 
 /**
  * Click-based card selection and zone targeting logic.
+ * @param isTonjCard - Optional predicate for Tonj highlight (card that should have gone to foundation)
  */
 export function useCardInteraction(
   state: GameState,
   legalMoves: LegalMove[],
   animateAndMove: (card: CardType, toZone: string, movePayload: unknown) => void,
+  isTonjCard?: (card: CardType) => boolean,
 ) {
   const [selectedCard, setSelectedCard] = useState<CardType | null>(null);
 
@@ -101,6 +103,7 @@ export function useCardInteraction(
       compact?: boolean;
       draggable?: boolean;
       selected?: boolean;
+      highlightError?: boolean;
       onClick?: () => void;
       onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
     }>,
@@ -114,6 +117,7 @@ export function useCardInteraction(
         compact={compact}
         draggable={draggable}
         selected={selectedCard ? cardEq(selectedCard, card) : false}
+        highlightError={isTonjCard?.(card)}
         onClick={() => handleCardClick(card)}
         onDragStart={(e) => handleDragStart(card, e)}
       />

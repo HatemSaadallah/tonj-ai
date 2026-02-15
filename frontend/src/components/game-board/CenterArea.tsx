@@ -5,6 +5,7 @@ import type { DropZone } from './types';
 
 interface CenterAreaProps {
   state: GameState;
+  isTonjCard?: (card: CardType) => boolean;
   renderDraggableCard: (
     card: CardType,
     CardComp: typeof Card,
@@ -25,6 +26,7 @@ interface CenterAreaProps {
 function HouseColumn({
   indices,
   state,
+  isTonjCard,
   renderDraggableCard,
   handleDragStart,
   zoneClass,
@@ -47,7 +49,7 @@ function HouseColumn({
               <div className="house-stack">
                 {cards.length > 1 && <span className="house-count">{cards.length}</span>}
                 <div className="house-cards">
-                  {cards.map((c, ci) => (
+                    {cards.map((c, ci) => (
                     <div
                       key={`${c.suit}-${c.rank}-${c.deck_id}`}
                       className="house-card-wrapper"
@@ -55,7 +57,7 @@ function HouseColumn({
                     >
                       {ci === cards.length - 1
                         ? renderDraggableCard(c, Card, handleDragStart)
-                        : <Card card={c} compact />}
+                        : <Card card={c} compact highlightError={isTonjCard?.(c)} />}
                     </div>
                   ))}
                 </div>
@@ -90,7 +92,7 @@ export function CenterArea(props: CenterAreaProps) {
                 {...dropProps(zone, handleDragOver, handleDrop)}
               >
                 {topCard ? (
-                  <Card card={topCard} compact />
+                  <Card card={topCard} compact highlightError={props.isTonjCard?.(topCard)} />
                 ) : (
                   <div className="game-pile-empty game-foundation-empty">
                     <span>A</span>

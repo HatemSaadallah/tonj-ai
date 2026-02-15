@@ -37,6 +37,31 @@ function cardHasAnyPlay(state: GameState, card: Card, playerIndex: number): bool
   return false;
 }
 
+/** Cards from the player's available set that can be played to a foundation. */
+export function getFoundationPlayableCards(state: GameState, playerIndex: number): Card[] {
+  const p = state.players[playerIndex];
+  if (!p) return [];
+  const cards: Card[] = [];
+  if (p.staged_hand) {
+    cards.push(p.staged_hand);
+  } else {
+    state.houses?.forEach((h) => {
+      if (h?.length) cards.push(h[h.length - 1]);
+    });
+    if (p.reserve?.length) cards.push(p.reserve[p.reserve.length - 1]);
+  }
+  return cards.filter((c) => {
+    for (let i = 0; i < (state.foundations?.length || 0); i++) {
+      if (canPlayToFoundation(state, c, i)) return true;
+    }
+    return false;
+  });
+}
+
+export function cardEquals(a: Card, b: Card): boolean {
+  return a.suit === b.suit && a.rank === b.rank && a.deck_id === b.deck_id;
+}
+
 /** Whether the reserve top card still has a valid play (blocks drawing). */
 export function reserveHasPlay(state: GameState, playerIndex: number): boolean {
   const p = state.players[playerIndex];
