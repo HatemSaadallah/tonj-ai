@@ -1,11 +1,10 @@
 use crate::auth;
-use crate::models::{AppState, CreateMatchRequest, JoinMatchRequest, MatchMetadata};
-use axum::extract::{Path, Query, State};
+use crate::models::{AppState, CreateMatchRequest, JoinMatchRequest, MatchMetadata, UserId};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{middleware, response::IntoResponse, Json, Router};
 use serde_json::json;
-use uuid::Uuid;
 
 pub fn router(state: AppState) -> Router<AppState> {
     Router::new()
@@ -53,8 +52,7 @@ async fn guest(
 ) -> Result<axum::response::Response, StatusCode> {
     let guest_id = query
         .guest_id
-        .and_then(|v| Uuid::parse_str(&v).ok())
-        .unwrap_or_else(Uuid::new_v4);
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let jar = jar.add(auth::build_guest_cookie(&state, guest_id));
     Ok((jar, Json(json!({ "guest_id": guest_id }))).into_response())
 }
@@ -62,12 +60,11 @@ async fn guest(
 async fn create_match(
     State(state): State<AppState>,
     Json(payload): Json<CreateMatchRequest>,
-    req: axum::http::Request<axum::body::Body>,
+    Extension(user_id): Extension<UserId>,
 ) -> Result<Json<MatchMetadata>, StatusCode> {
-    let user_id = user_id_from_req(&req)?;
     let match_doc = state
         .matches
-        .create_match(user_id, payload.mode, payload.difficulty)
+        .create_match(user_id.0, payload.mode, payload.difficulty)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(MatchMetadata {
@@ -85,12 +82,11 @@ async fn create_match(
 async fn join_match(
     State(state): State<AppState>,
     Json(payload): Json<JoinMatchRequest>,
-    req: axum::http::Request<axum::body::Body>,
+    Extension(user_id): Extension<UserId>,
 ) -> Result<Json<MatchMetadata>, StatusCode> {
-    let user_id = user_id_from_req(&req)?;
     let match_doc = state
         .matches
-        .join_match(user_id, &payload.invite_code)
+        .join_match(user_id.0, &payload.invite_code)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(MatchMetadata {
@@ -107,10 +103,9 @@ async fn join_match(
 
 async fn get_match(
     State(state): State<AppState>,
-    Path(match_id): Path<Uuid>,
-    req: axum::http::Request<axum::body::Body>,
+    Path(match_id): Path<String>,
+    Extension(_user_id): Extension<UserId>,
 ) -> Result<Json<MatchMetadata>, StatusCode> {
-    let _user_id = user_id_from_req(&req)?;
     let match_doc = state
         .matches
         .get_match(match_id)
@@ -126,14 +121,4 @@ async fn get_match(
         mode: match_doc.mode,
         ai_profile: match_doc.ai_profile,
     }))
-}
-
-fn user_id_from_req(req: &axum::http::Request<axum::body::Body>) -> Result<Uuid, StatusCode> {
-    let user_id = req
-        .headers()
-        .get("x-user-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| Uuid::parse_str(s).ok())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok(user_id)
 }

@@ -267,7 +267,7 @@ impl GameState {
                 if player == self.turn_player {
                     return Err(RulesError::IllegalMove);
                 }
-                self.play_card(player, card, target, true)?;
+                self.play_card(player, card, target.clone(), true)?;
                 self.turn_player = player;
                 self.phase = TurnPhase::Play;
                 self.last_event = Some(GameEvent::Tonj { player, card, target });
@@ -298,7 +298,7 @@ impl GameState {
                 if self.phase == TurnPhase::Draw {
                     return Err(RulesError::IllegalMove);
                 }
-                self.play_card(player, card, target, false)?;
+                self.play_card(player, card, target.clone(), false)?;
                 self.last_event = Some(GameEvent::CardPlayed { player, card, target });
                 Ok(())
             }

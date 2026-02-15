@@ -32,7 +32,7 @@ impl MongoRepo {
 
     pub async fn create_user(&self, email: &str, password_hash: &str) -> anyhow::Result<User> {
         let user = User {
-            _id: Uuid::new_v4(),
+            _id: Uuid::new_v4().to_string(),
             email: email.to_lowercase(),
             password_hash: password_hash.to_string(),
             created_at: Utc::now(),
@@ -49,9 +49,9 @@ impl MongoRepo {
         Ok(user)
     }
 
-    pub async fn create_session(&self, user_id: Uuid) -> anyhow::Result<Session> {
+    pub async fn create_session(&self, user_id: String) -> anyhow::Result<Session> {
         let session = Session {
-            _id: Uuid::new_v4(),
+            _id: Uuid::new_v4().to_string(),
             user_id,
             expires_at: Utc::now() + Duration::days(7),
         };
@@ -59,22 +59,24 @@ impl MongoRepo {
         Ok(session)
     }
 
-    pub async fn get_session(&self, session_id: Uuid) -> anyhow::Result<Option<Session>> {
+    pub async fn get_session(&self, session_id: &str) -> anyhow::Result<Option<Session>> {
         Ok(self
             .sessions
             .find_one(doc! { "_id": session_id }, None)
             .await?)
     }
 
-    pub async fn delete_session(&self, session_id: Uuid) -> anyhow::Result<()> {
-        self.sessions.delete_one(doc! { "_id": session_id }, None).await?;
+    pub async fn delete_session(&self, session_id: &str) -> anyhow::Result<()> {
+        self.sessions
+            .delete_one(doc! { "_id": session_id }, None)
+            .await?;
         Ok(())
     }
 
     pub async fn save_match(&self, doc: &MatchDocument) -> anyhow::Result<()> {
         self.matches
             .replace_one(
-                doc! { "_id": doc._id },
+                doc! { "_id": doc._id.to_string() },
                 doc,
                 mongodb::options::ReplaceOptions::builder()
                     .upsert(true)
@@ -84,14 +86,17 @@ impl MongoRepo {
         Ok(())
     }
 
-    pub async fn get_match(&self, match_id: Uuid) -> anyhow::Result<Option<MatchDocument>> {
+    pub async fn get_match(&self, match_id: &str) -> anyhow::Result<Option<MatchDocument>> {
         Ok(self
             .matches
             .find_one(doc! { "_id": match_id }, None)
             .await?)
     }
 
-    pub async fn list_matches_for_user(&self, user_id: Uuid) -> anyhow::Result<Vec<MatchDocument>> {
+    pub async fn list_matches_for_user(
+        &self,
+        user_id: &str,
+    ) -> anyhow::Result<Vec<MatchDocument>> {
         let mut cursor = self
             .matches
             .find(doc! { "players": user_id }, None)
@@ -111,10 +116,14 @@ impl MongoRepo {
     }
 }
 
-pub fn parse_session_cookie(cookie: &str) -> Option<Uuid> {
-    Uuid::parse_str(cookie).ok()
+pub fn parse_session_cookie(cookie: &str) -> Option<String> {
+    if cookie.is_empty() {
+        None
+    } else {
+        Some(cookie.to_string())
+    }
 }
 
-pub fn session_cookie_value(session_id: Uuid) -> String {
+pub fn session_cookie_value(session_id: &str) -> String {
     session_id.to_string()
 }

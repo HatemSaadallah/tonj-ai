@@ -1,5 +1,5 @@
 use crate::db::{parse_session_cookie, session_cookie_value};
-use crate::models::{AppState, AuthRequest};
+use crate::models::{AppState, AuthRequest, UserId};
 use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
@@ -9,7 +9,6 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::Utc;
 use rand::thread_rng;
 use serde_json::json;
-use uuid::Uuid;
 
 pub async fn register(
     State(state): State<AppState>,
@@ -49,12 +48,12 @@ pub async fn register(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let session = state
         .db
-        .create_session(user._id)
+        .create_session(user._id.clone())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let mut jar = CookieJar::new();
-    let cookie = build_session_cookie(&state, session._id);
+    let cookie = build_session_cookie(&state, &session._id);
     jar = jar.add(cookie);
 
     Ok((jar, Json(json!({ "id": user._id, "email": user.email }))).into_response())
@@ -90,12 +89,12 @@ pub async fn login(
 
     let session = state
         .db
-        .create_session(user._id)
+        .create_session(user._id.clone())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let mut jar = CookieJar::new();
-    let cookie = build_session_cookie(&state, session._id);
+    let cookie = build_session_cookie(&state, &session._id);
     jar = jar.add(cookie);
 
     Ok((jar, Json(json!({ "id": user._id, "email": user.email }))).into_response())
@@ -107,7 +106,7 @@ pub async fn logout(
 ) -> Result<Response, StatusCode> {
     if let Some(cookie) = jar.get("tonj_session") {
         if let Some(session_id) = parse_session_cookie(cookie.value()) {
-            let _ = state.db.delete_session(session_id).await;
+            let _ = state.db.delete_session(&session_id).await;
         }
     }
     let mut jar = jar.remove(Cookie::from("tonj_session"));
@@ -127,7 +126,7 @@ pub async fn me(
 
     let Some(session) = state
         .db
-        .get_session(session_id)
+        .get_session(&session_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     else {
@@ -149,23 +148,24 @@ pub async fn ensure_guest(
 ) -> Result<Response, StatusCode> {
     let guest_id = jar
         .get("tonj_guest")
-        .and_then(|cookie| Uuid::parse_str(cookie.value()).ok())
+        .map(|cookie| cookie.value().to_string())
         .or_else(|| {
             req.headers()
                 .get("x-guest-id")
                 .and_then(|v| v.to_str().ok())
-                .and_then(|s| Uuid::parse_str(s).ok())
+                .map(|s| s.to_string())
         })
-        .unwrap_or_else(Uuid::new_v4);
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
     req.headers_mut().insert(
         header::HeaderName::from_static("x-user-id"),
         HeaderValue::from_str(&guest_id.to_string()).unwrap(),
     );
+    req.extensions_mut().insert(UserId(guest_id));
     Ok(next.run(req).await)
 }
 
-fn build_session_cookie(state: &AppState, session_id: Uuid) -> Cookie<'static> {
+fn build_session_cookie(state: &AppState, session_id: &str) -> Cookie<'static> {
     let mut cookie = Cookie::new("tonj_session", session_cookie_value(session_id));
     cookie.set_http_only(true);
     cookie.set_secure(state.config.cookie_secure);
@@ -174,8 +174,8 @@ fn build_session_cookie(state: &AppState, session_id: Uuid) -> Cookie<'static> {
     cookie
 }
 
-pub fn build_guest_cookie(state: &AppState, guest_id: Uuid) -> Cookie<'static> {
-    let mut cookie = Cookie::new("tonj_guest", guest_id.to_string());
+pub fn build_guest_cookie(state: &AppState, guest_id: String) -> Cookie<'static> {
+    let mut cookie = Cookie::new("tonj_guest", guest_id);
     cookie.set_http_only(true);
     cookie.set_secure(state.config.cookie_secure);
     cookie.set_same_site(SameSite::Lax);

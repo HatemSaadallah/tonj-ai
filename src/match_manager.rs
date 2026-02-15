@@ -10,12 +10,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, RwLock};
-use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct MatchManager {
     repo: MongoRepo,
-    matches: Arc<RwLock<HashMap<Uuid, MatchHandle>>>,
+    matches: Arc<RwLock<HashMap<String, MatchHandle>>>,
 }
 
 #[derive(Clone)]
@@ -26,9 +25,9 @@ pub struct MatchHandle {
 
 #[derive(Debug)]
 pub enum MatchCommand {
-    Join { user_id: Uuid },
-    UpdatePlayers { players: Vec<Uuid> },
-    PlayerMove { user_id: Uuid, mv: Move },
+    Join { user_id: String },
+    UpdatePlayers { players: Vec<String> },
+    PlayerMove { user_id: String, mv: Move },
     GetState { reply: tokio::sync::oneshot::Sender<GameState> },
 }
 
@@ -42,7 +41,7 @@ impl MatchManager {
 
     pub async fn create_match(
         &self,
-        user_id: Uuid,
+        user_id: String,
         mode: String,
         difficulty: Option<String>,
     ) -> anyhow::Result<MatchDocument> {
@@ -50,11 +49,11 @@ impl MatchManager {
         let ai_profile = if mode == "pvai" { difficulty } else { None };
         let mut players = vec![user_id];
         let other_id = if mode == "pvai" {
-            let ai_id = Uuid::new_v4();
-            players.push(ai_id);
+            let ai_id = uuid::Uuid::new_v4().to_string();
+            players.push(ai_id.clone());
             ai_id
         } else {
-            Uuid::nil()
+            String::new()
         };
         let game = GameState::new(
             &players[0].to_string(),
@@ -62,7 +61,7 @@ impl MatchManager {
             RulesConfig::default(),
         );
         let doc = MatchDocument {
-            _id: Uuid::new_v4(),
+            _id: uuid::Uuid::new_v4().to_string(),
             status: if mode == "pvai" {
                 "active".to_string()
             } else {
@@ -85,7 +84,7 @@ impl MatchManager {
 
     pub async fn join_match(
         &self,
-        user_id: Uuid,
+        user_id: String,
         invite_code: &str,
     ) -> anyhow::Result<MatchDocument> {
         let mut doc = self
@@ -94,15 +93,15 @@ impl MatchManager {
             .await?
             .ok_or_else(|| anyhow::anyhow!("not found"))?;
         if !doc.players.contains(&user_id) && doc.players.len() < 2 {
-            doc.players.push(user_id);
+            doc.players.push(user_id.clone());
             doc.status = "active".to_string();
             doc.updated_at = Utc::now();
             let mut state: GameState =
                 serde_json::from_str(&doc.state_json).unwrap_or_else(|_| {
                     GameState::new("p1", "p2", RulesConfig::default())
                 });
-            if state.players[1].id == Uuid::nil().to_string() {
-                state.players[1].id = user_id.to_string();
+            if state.players[1].id.is_empty() {
+                state.players[1].id = user_id.clone();
                 doc.state_json = serde_json::to_string(&state)?;
             }
             self.repo.save_match(&doc).await?;
@@ -119,23 +118,23 @@ impl MatchManager {
         Ok(doc)
     }
 
-    pub async fn get_match(&self, match_id: Uuid) -> anyhow::Result<MatchDocument> {
+    pub async fn get_match(&self, match_id: String) -> anyhow::Result<MatchDocument> {
         let doc = self
             .repo
-            .get_match(match_id)
+            .get_match(&match_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("not found"))?;
         self.spawn_if_needed(doc.clone()).await?;
         Ok(doc)
     }
 
-    pub async fn handle_for(&self, match_id: Uuid) -> anyhow::Result<MatchHandle> {
+    pub async fn handle_for(&self, match_id: String) -> anyhow::Result<MatchHandle> {
         if let Some(handle) = self.matches.read().await.get(&match_id).cloned() {
             return Ok(handle);
         }
         let doc = self
             .repo
-            .get_match(match_id)
+            .get_match(&match_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("not found"))?;
         self.spawn_if_needed(doc.clone()).await?;
@@ -156,7 +155,10 @@ impl MatchManager {
         let (tx, mut rx) = mpsc::channel::<MatchCommand>(64);
         let (events, _) = broadcast::channel::<WsServerMessage>(128);
         let repo = self.repo.clone();
-        let handle = MatchHandle { tx, events };
+        let handle = MatchHandle {
+            tx,
+            events: events.clone(),
+        };
         self.matches
             .write()
             .await

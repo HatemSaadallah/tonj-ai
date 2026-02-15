@@ -8,7 +8,6 @@ use axum_extra::extract::cookie::CookieJar;
 use futures::{SinkExt, StreamExt};
 use serde_json::json;
 use tokio::sync::oneshot;
-use uuid::Uuid;
 
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new().route("/ws/matches/:id", axum::routing::get(ws_handler))
@@ -22,15 +21,15 @@ struct GuestQuery {
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
-    Path(match_id): Path<Uuid>,
+    Path(match_id): Path<String>,
     Query(query): Query<GuestQuery>,
     jar: CookieJar,
 ) -> impl IntoResponse {
     let user_id = jar
         .get("tonj_guest")
-        .and_then(|cookie| Uuid::parse_str(cookie.value()).ok())
-        .or_else(|| query.guest_id.as_ref().and_then(|v| Uuid::parse_str(v).ok()))
-        .unwrap_or_else(Uuid::new_v4);
+        .map(|cookie| cookie.value().to_string())
+        .or_else(|| query.guest_id.clone())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
     let handle = match state.matches.handle_for(match_id).await {
         Ok(handle) => handle,
@@ -42,7 +41,7 @@ async fn ws_handler(
 
 async fn handle_socket(
     socket: axum::extract::ws::WebSocket,
-    user_id: Uuid,
+    user_id: String,
     handle: crate::match_manager::MatchHandle,
 ) {
     let (mut sender, mut receiver) = socket.split();
@@ -102,7 +101,7 @@ async fn handle_socket(
 }
 
 async fn handle_client_message(
-    user_id: Uuid,
+    user_id: String,
     msg: WsClientMessage,
     handle: &crate::match_manager::MatchHandle,
 ) {

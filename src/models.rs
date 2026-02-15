@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use std::env;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -33,6 +32,15 @@ impl AppState {
         }
     }
 }
+
+impl axum::extract::FromRef<AppState> for leptos::LeptosOptions {
+    fn from_ref(state: &AppState) -> Self {
+        state.leptos_options.clone()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct UserId(pub String);
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -62,7 +70,7 @@ impl AppConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
-    pub _id: Uuid,
+    pub _id: String,
     pub email: String,
     pub password_hash: String,
     pub created_at: DateTime<Utc>,
@@ -70,20 +78,20 @@ pub struct User {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
-    pub _id: Uuid,
-    pub user_id: Uuid,
+    pub _id: String,
+    pub user_id: String,
     pub expires_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchDocument {
-    pub _id: Uuid,
+    pub _id: String,
     pub status: String,
-    pub players: Vec<Uuid>,
+    pub players: Vec<String>,
     pub invite_code: String,
     pub state_json: String,
     pub updated_at: DateTime<Utc>,
-    pub winner: Option<Uuid>,
+    pub winner: Option<String>,
     pub mode: String,
     pub ai_profile: Option<String>,
 }
@@ -107,12 +115,12 @@ pub struct JoinMatchRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchMetadata {
-    pub id: Uuid,
+    pub id: String,
     pub status: String,
-    pub players: Vec<Uuid>,
+    pub players: Vec<String>,
     pub invite_code: String,
     pub updated_at: DateTime<Utc>,
-    pub winner: Option<Uuid>,
+    pub winner: Option<String>,
     pub mode: String,
     pub ai_profile: Option<String>,
 }

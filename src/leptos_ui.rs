@@ -15,7 +15,7 @@ pub fn App() -> impl IntoView {
     view! {
         <Html lang="en" />
         <Title text="Tonj" />
-        <Body class="bg-slate-900 text-white">
+        <div class="bg-slate-900 text-white min-h-screen">
             <Router>
                 <main class="max-w-6xl mx-auto p-6">
                     <Routes>
@@ -25,7 +25,7 @@ pub fn App() -> impl IntoView {
                     </Routes>
                 </main>
             </Router>
-        </Body>
+        </div>
     }
 }
 
@@ -163,7 +163,7 @@ fn MatchScreen() -> impl IntoView {
         let reconnect_tick = create_rw_signal(0u32);
         let ws_ref = ws_ref.clone();
 
-        let ensure_guest = {
+        let ensure_guest_fn = {
             let guest_id = guest_id.clone();
             move || ensure_guest(guest_id.clone())
         };
@@ -267,7 +267,7 @@ fn MatchScreen() -> impl IntoView {
         });
 
         create_effect(move |_| {
-            ensure_guest();
+            ensure_guest_fn();
         });
 
         create_effect(move |_| {
@@ -289,7 +289,10 @@ fn MatchScreen() -> impl IntoView {
                 when=move || game_state.get().is_some()
                 fallback=move || view! { <p>"Waiting for match state..."</p> }
             >
-                {move || game_state.get().map(render_match).unwrap_or_default()}
+                {move || match game_state.get() {
+                    Some(state) => render_match(state),
+                    None => view! { <></> }.into_view(),
+                }}
             </Show>
             <div class="rounded-lg border border-slate-700 p-4">
                 <h2 class="text-lg font-semibold">"Actions"</h2>
@@ -320,7 +323,7 @@ fn MatchScreen() -> impl IntoView {
                 <For
                     each=move || events.get()
                     key=|entry| entry.clone()
-                    view=move |entry| view! { <p class="text-xs text-slate-300">{entry}</p> }
+                    children=move |entry| view! { <p class="text-xs text-slate-300">{entry}</p> }
                 />
             </div>
         </section>
@@ -365,7 +368,7 @@ fn Zone(label: &'static str, cards: Vec<crate::rules::Card>) -> impl IntoView {
                 <For
                     each=move || cards.clone()
                     key=|card| format!("{:?}{:?}{}", card.suit, card.rank, card.deck_id)
-                    view=move |card| view! {
+                    children=move |card| view! {
                         <span class="rounded border border-slate-600 px-2 py-1 text-xs">
                             {format!("{:?} {:?}", card.rank, card.suit)}
                         </span>
@@ -386,12 +389,12 @@ fn Houses(houses: [Vec<crate::rules::Card>; 4]) -> impl IntoView {
                 <For
                     each=move || houses.clone()
                     key=|(idx, _)| *idx
-                    view=move |(_, house)| view! {
+                    children=move |(_, house)| view! {
                         <div class="rounded border border-slate-700 p-2">
                             <For
                                 each=move || house.clone()
                                 key=|card| format!("{:?}{:?}{}", card.suit, card.rank, card.deck_id)
-                                view=move |card| view! {
+                                children=move |card| view! {
                                     <span class="mr-1 text-xs">
                                         {format!("{:?} {:?}", card.rank, card.suit)}
                                     </span>
@@ -415,7 +418,7 @@ fn Foundations(foundations: Vec<crate::rules::Foundation>) -> impl IntoView {
                 <For
                     each=move || items.clone()
                     key=|(idx, _)| *idx
-                    view=move |(_, foundation)| view! {
+                    children=move |(_, foundation)| view! {
                         <div class="rounded border border-slate-700 p-2 text-xs">
                             <p>{format!("Suit: {:?}", foundation.suit)}</p>
                             <p>{format!("Cards: {}", foundation.cards.len())}</p>
@@ -435,7 +438,7 @@ fn LegalMoves(moves: Vec<crate::rules::Move>) -> impl IntoView {
             <For
                 each=move || moves.clone()
                 key=|mv| format!("{:?}", mv)
-                view=move |mv| view! { <p class="text-xs text-slate-300">{format!("{:?}", mv)}</p> }
+                children=move |mv| view! { <p class="text-xs text-slate-300">{format!("{:?}", mv)}</p> }
             />
         </div>
     }

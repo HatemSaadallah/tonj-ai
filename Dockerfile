@@ -1,4 +1,4 @@
-FROM rust:1.78 as builder
+FROM rust:1.88 as builder
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
