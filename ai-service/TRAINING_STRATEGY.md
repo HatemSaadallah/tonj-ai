@@ -6,7 +6,7 @@ Recommendations for training a strong AI for Tonj based on the game rules.
 
 - **2-player card game**, 104 cards (2 decks)
 - **Imperfect information**: opponent’s hand and reserve are mostly hidden
-- **Large action space**: Draw, Play (card + target), Discard, Resign
+- **Large action space**: Draw, Play (card + target), Discard
 - **Structured rules**: Houses (descending, alternating colors), Foundations (Ace→King), Tonj interrupts
 - **Long games** with many moves
 - **Win condition**: empty reserve + hand + waste
@@ -31,7 +31,7 @@ Use an expert to generate data and learn a policy that imitates it.
    - Any other useful features (e.g. turn, hand size)
 
 3. **Define action encoding** (~2000 actions)  
-   - Draw, Resign
+   - Draw
    - Discard for each card
    - Play for each (card, target) pair  
    Use a legal-move mask and only predict over legal actions.

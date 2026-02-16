@@ -33,6 +33,14 @@ services:
     restart: unless-stopped
     ports:
       - "3003:3003"
+    volumes:
+      - ./ai-service/models:/app/models
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3003/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
 
   backend-dev:
     build:
@@ -54,7 +62,7 @@ services:
       mongodb:
         condition: service_healthy
       ai-service:
-        condition: service_started
+        condition: service_healthy
 
   frontend-dev:
     build:

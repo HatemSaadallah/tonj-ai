@@ -2,6 +2,26 @@
 
 HTTP API for the Rust backend to request AI moves. Replaces in-process Rust AI with a Python service.
 
+## Run with Docker (recommended)
+
+From the project root:
+
+```bash
+# 1. Train a model (optional; heuristic used if no model)
+cd ai-service && python generate_data.py -n 500 -o data/training.ndjson
+python train.py -o models/tonj_policy.pt
+cd ..
+
+# 2. Start all services
+docker compose up backend-dev frontend-dev ai-service mongodb
+```
+
+- **Frontend**: http://localhost:3001  
+- **Backend API**: http://localhost:3002  
+- **AI service**: http://localhost:3003 (internal)
+
+Create a **Player vs AI** match and play. The trained model in `ai-service/models/tonj_policy.pt` is mounted into the container; if missing, the heuristic is used.
+
 ## Run locally
 
 ```bash
@@ -9,17 +29,7 @@ pip3 install -r requirements.txt
 python3 -m uvicorn main:app --reload --port 3003
 ```
 
-(If scripts like `uvicorn` aren't on PATH, use `python3 -m uvicorn` instead.)
-
 Then set `AI_SERVICE_URL=http://localhost:3003` when running the backend.
-
-## Docker
-
-The `ai-service` is included in `docker-compose`. The backend-dev container gets `AI_SERVICE_URL=http://ai-service:3003` automatically.
-
-```bash
-docker compose up backend-dev frontend-dev ai-service mongodb
-```
 
 ## API
 
@@ -35,8 +45,23 @@ docker compose up backend-dev frontend-dev ai-service mongodb
   ```
   Response: `{ "move_index": 3 }` (index into `legal_moves`)
 
+## Training the model
+
+1. **Generate data** (runs self-play with heuristic expert):
+   ```bash
+   pip install -r requirements.txt
+   python generate_data.py -n 5000 -o data/training.ndjson
+   ```
+
+2. **Train**:
+   ```bash
+   python train.py --data data/training.ndjson --epochs 10 -o models/tonj_policy.pt
+   ```
+
+3. **Use**: The AI service automatically loads `models/tonj_policy.pt` if present; otherwise falls back to heuristic.
+
 ## Extending
 
-- **Heuristic** (current): `heuristic.py` – prioritizes foundation plays, then houses, etc.
+- **Heuristic** (fallback): `heuristic.py` – prioritizes foundation plays, then houses, etc.
+- **Neural net** (trained): `model.py` + `encoding.py` – behavioral cloning from expert games.
 - **MCTS/ISMCTS**: Add a Python implementation that simulates games; use the same `/move` interface.
-- **Neural net**: Load `tonj_policy.safetensors` with `safetensors` + PyTorch/JAX; encode state, run inference, return action index. Share `ai/encoding.rs` logic or port to Python.
