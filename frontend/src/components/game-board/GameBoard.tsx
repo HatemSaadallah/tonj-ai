@@ -1,6 +1,7 @@
 import { useRef, useState, useEffect, useCallback } from 'react';
 import type { LegalMove } from '../../legal-moves';
 import { getLegalMoves, canDrawFromHand, canDiscard, reserveHasPlay, getFoundationPlayableCards, cardEquals } from '../../legal-moves';
+import { cardEq } from './moveHelpers';
 import { moveDrawFromHand, moveDiscardToWaste } from '../../moves';
 import { playCardDraw, playCardDiscard, playTonj } from '../../sounds';
 import type { Card as CardType } from '../../game-types';
@@ -83,8 +84,15 @@ export function GameBoard({ state, myIndex, connected, onMove, animationTriggerR
     state, legalMovesRef, legalMoves, animateAndMove, (c) => interaction.setSelectedCard(c),
   );
 
+  /** Hide card at source or destination while it's flying (avoids instant appearance at dest) */
+  const hiddenByAnimation = useCallback(
+    (card: CardType) => flyingCards.some((fc) => cardEq(fc.card, card)),
+    [flyingCards],
+  );
+
   // Shared prop bundles for PlayerArea and CenterArea
   const sharedProps = {
+    hiddenByAnimation,
     renderDraggableCard: interaction.renderDraggableCard,
     handleCardClick: interaction.handleCardClick,
     handleDragStart,
@@ -98,10 +106,10 @@ export function GameBoard({ state, myIndex, connected, onMove, animationTriggerR
 
   return (
     <div className="game-board" ref={boardRef} onDragEnd={handleDragEnd} onClick={interaction.handleBoardClick}>
-      {isTonjEvent && <div className="game-tonj-banner">TONJ! Turn stolen.</div>}
-      {notification && <div className="game-notification">{notification}</div>}
+        {isTonjEvent && <div className="game-tonj-banner">TONJ! Turn stolen.</div>}
+        {notification && <div className="game-notification">{notification}</div>}
 
-      <div className="game-table">
+        <div className="game-table">
         {/* Opponent area */}
         <PlayerArea
           state={state}

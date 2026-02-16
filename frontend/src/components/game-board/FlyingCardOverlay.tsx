@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { Card } from '../Card';
 import type { FlyingCard } from './types';
 
@@ -11,7 +11,6 @@ interface FlyingCardOverlayProps {
 
 /** Renders an absolutely-positioned card that flies from source to destination */
 export function FlyingCardOverlay({ flyingCard, boardRef, getZoneRect, onDone }: FlyingCardOverlayProps) {
-  const elRef = useRef<HTMLDivElement>(null);
   const [style, setStyle] = useState<React.CSSProperties>({});
 
   useEffect(() => {
@@ -35,6 +34,7 @@ export function FlyingCardOverlay({ flyingCard, boardRef, getZoneRect, onDone }:
       pointerEvents: 'none',
       transition: 'none',
       opacity: 1,
+      willChange: 'transform',
     });
 
     requestAnimationFrame(() => {
@@ -47,22 +47,23 @@ export function FlyingCardOverlay({ flyingCard, boardRef, getZoneRect, onDone }:
 
         const endX = toRect.left - boardRect.left + (toRect.width - from.width) / 2;
         const endY = toRect.top - boardRect.top + (toRect.height - from.height) / 2;
+        const deltaX = endX - startX;
+        const deltaY = endY - startY;
 
         setStyle((prev) => ({
           ...prev,
-          left: endX,
-          top: endY,
-          transition: 'left 0.35s ease-in-out, top 0.35s ease-in-out, opacity 0.1s ease 0.25s',
+          transform: `translate3d(${deltaX}px, ${deltaY}px, 0)`,
+          transition: 'transform 0.9s ease-in-out',
         }));
 
-        setTimeout(onDone, 400);
+        setTimeout(onDone, 1000);
       });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (
-    <div ref={elRef} style={style}>
+    <div style={style}>
       <Card card={flyingCard.card} compact />
     </div>
   );

@@ -182,10 +182,12 @@ impl MatchManager {
             let mode = doc.mode.clone();
             let mut recent_fingerprints: std::collections::VecDeque<String> =
                 std::collections::VecDeque::with_capacity(8);
+            let mut state_version: u64 = 0;
 
             // Helper: broadcast state, save to DB, and schedule the turn timer.
             macro_rules! broadcast_and_schedule {
                 () => {
+                    state_version = state_version.saturating_add(1);
                     // In pvai, AI turns use a 3s delay (so the AI "thinks" before playing)
                     if mode == "pvai" && state.status == GameStatus::InProgress && state.turn_player == 1 {
                         let now = SystemTime::now()
@@ -201,6 +203,7 @@ impl MatchManager {
                         payload: json!({
                             "state": serde_json::to_value(&state).unwrap_or(json!({})),
                             "event": event_payload,
+                            "version": state_version,
                         }),
                     });
                     let _ = repo.save_match(&MatchDocument {

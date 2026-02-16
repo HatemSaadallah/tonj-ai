@@ -13,11 +13,13 @@ interface PlayerAreaProps {
   canIDraw: boolean;
   reserveBlocks: boolean;
   onReserveBlocked: () => void;
+  hiddenByAnimation?: (card: CardType) => boolean;
   renderDraggableCard: (
     card: CardType,
     CardComp: typeof Card,
     handleDragStart: (card: CardType, e: DragEvent<HTMLDivElement>) => void,
     compact?: boolean,
+    hidden?: boolean,
   ) => React.ReactNode;
   handleCardClick: (card: CardType) => void;
   handleDragStart: (card: CardType, e: DragEvent<HTMLDivElement>) => void;
@@ -46,6 +48,7 @@ export function PlayerArea({
   canIDraw,
   reserveBlocks,
   onReserveBlocked,
+  hiddenByAnimation,
   renderDraggableCard,
   handleCardClick,
   handleDragStart,
@@ -91,8 +94,8 @@ export function PlayerArea({
           >
             {reserveTop ? (
               isActiveTurn
-                ? renderDraggableCard(reserveTop, Card, handleDragStart)
-                : <Card card={reserveTop} compact highlightError={isTonjCard?.(reserveTop)} onClick={() => handleCardClick(reserveTop)} />
+                ? renderDraggableCard(reserveTop, Card, handleDragStart, true, hiddenByAnimation?.(reserveTop))
+                : <Card card={reserveTop} compact highlightError={isTonjCard?.(reserveTop)} hidden={hiddenByAnimation?.(reserveTop)} onClick={() => handleCardClick(reserveTop)} />
             ) : (
               <div className="game-pile-empty" />
             )}
@@ -106,7 +109,7 @@ export function PlayerArea({
             {...wasteDropProps(playerIdx, handleDragOver, handleDrop)}
           >
             {wasteTop ? (
-              <Card card={wasteTop} compact highlightError={isTonjCard?.(wasteTop)} onClick={() => handleCardClick(wasteTop)} />
+              <Card card={wasteTop} compact highlightError={isTonjCard?.(wasteTop)} hidden={hiddenByAnimation?.(wasteTop)} onClick={() => handleCardClick(wasteTop)} />
             ) : (
               <div className="game-pile-empty" />
             )}
@@ -118,8 +121,8 @@ export function PlayerArea({
           <div className="game-pile game-hand-pile">
             {player?.staged_hand ? (
               isActiveTurn
-                ? renderDraggableCard(player.staged_hand, Card, handleDragStart)
-                : <Card card={player.staged_hand} compact highlightError={isTonjCard?.(player.staged_hand)} onClick={() => handleCardClick(player.staged_hand!)} />
+                ? renderDraggableCard(player.staged_hand, Card, handleDragStart, true, hiddenByAnimation?.(player.staged_hand))
+                : <Card card={player.staged_hand} compact highlightError={isTonjCard?.(player.staged_hand)} hidden={hiddenByAnimation?.(player.staged_hand)} onClick={() => handleCardClick(player.staged_hand!)} />
             ) : player?.hand?.length ? (
               <Card
                 card={{ suit: 'Spades', rank: 'Ace', deck_id: 99 }}

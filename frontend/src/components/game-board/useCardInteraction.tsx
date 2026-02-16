@@ -104,11 +104,13 @@ export function useCardInteraction(
       draggable?: boolean;
       selected?: boolean;
       highlightError?: boolean;
+      hidden?: boolean;
       onClick?: () => void;
       onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
     }>,
     handleDragStart: (card: CardType, e: DragEvent<HTMLDivElement>) => void,
     compact = true,
+    hidden?: boolean,
   ) => {
     const draggable = isCardDraggable(card);
     return (
@@ -118,6 +120,7 @@ export function useCardInteraction(
         draggable={draggable}
         selected={selectedCard ? cardEq(selectedCard, card) : false}
         highlightError={isTonjCard?.(card)}
+        hidden={hidden}
         onClick={() => handleCardClick(card)}
         onDragStart={(e) => handleDragStart(card, e)}
       />

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { logStateDiff } from './state-diff';
 
 export interface WsMessage {
   kind: string;
@@ -16,6 +17,7 @@ export function useMatchSocket(
   options?: { onBeforeStateUpdate?: OnBeforeStateUpdate },
 ) {
   const [matchState, setMatchState] = useState<unknown>(null);
+  const stateVersionRef = useRef<number>(0);
   const stateRef = useRef<unknown>(null);
   stateRef.current = matchState;
   const [guestId, setGuestId] = useState<string | null>(null);
@@ -78,15 +80,22 @@ export function useMatchSocket(
           console.log('[WS RECV]', msg.kind, msg.payload);
           if (msg.kind === 'match_state') {
             const next = msg.payload;
+            logStateDiff(stateRef.current, next, 0, 'match_state');
             options?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
             setMatchState(next);
+            stateVersionRef.current = 0; // reset so next match_update (version >= 1) will apply
           }
           if (msg.kind === 'match_update' && msg.payload && typeof msg.payload === 'object') {
-            const p = msg.payload as { state?: unknown; event?: unknown };
+            const p = msg.payload as { state?: unknown; event?: unknown; version?: number };
             const next = p.state;
-            if (next != null) {
+            const version = typeof p.version === 'number' ? p.version : 0;
+            if (next != null && version >= stateVersionRef.current) {
+              stateVersionRef.current = version;
+              logStateDiff(stateRef.current, next, version, 'match_update');
               options?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
               setMatchState(next);
+            } else if (next != null && version < stateVersionRef.current) {
+              logStateDiff(stateRef.current, next, version, 'skip');
             }
             if (p.event && typeof p.event === 'object' && 'Tonj' in (p.event as object)) {
               setTonjTrigger((t) => t + 1);

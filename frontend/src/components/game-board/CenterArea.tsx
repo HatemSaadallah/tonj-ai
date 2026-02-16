@@ -6,12 +6,14 @@ import type { DropZone } from './types';
 
 interface CenterAreaProps {
   state: GameState;
+  hiddenByAnimation?: (card: CardType) => boolean;
   isTonjCard?: (card: CardType) => boolean;
   renderDraggableCard: (
     card: CardType,
     CardComp: typeof Card,
     handleDragStart: (card: CardType, e: DragEvent<HTMLDivElement>) => void,
     compact?: boolean,
+    hidden?: boolean,
   ) => React.ReactNode;
   handleDragStart: (card: CardType, e: DragEvent<HTMLDivElement>) => void;
   zoneClass: (zone: DropZone) => string;
@@ -29,6 +31,7 @@ const LONG_PRESS_MS = 3000;
 function HouseColumn({
   indices,
   state,
+  hiddenByAnimation,
   isTonjCard,
   renderDraggableCard,
   handleDragStart,
@@ -93,8 +96,8 @@ function HouseColumn({
                       style={{ '--card-index': ci } as React.CSSProperties}
                     >
                       {ci === cards.length - 1
-                        ? renderDraggableCard(c, Card, handleDragStart)
-                        : <Card card={c} compact highlightError={isTonjCard?.(c)} />}
+                        ? renderDraggableCard(c, Card, handleDragStart, true, hiddenByAnimation?.(c))
+                        : <Card card={c} compact highlightError={isTonjCard?.(c)} hidden={hiddenByAnimation?.(c)} />}
                     </div>
                   ))}
                 </div>
@@ -136,7 +139,7 @@ export function CenterArea(props: CenterAreaProps) {
                 {...dropProps(zone, handleDragOver, handleDrop)}
               >
                 {topCard ? (
-                  <Card card={topCard} compact highlightError={props.isTonjCard?.(topCard)} />
+                  <Card card={topCard} compact highlightError={props.isTonjCard?.(topCard)} hidden={props.hiddenByAnimation?.(topCard)} />
                 ) : (
                   <div className="game-pile-empty game-foundation-empty">
                     <span>A</span>

@@ -31,15 +31,19 @@ interface CardProps {
   selected?: boolean;
   draggable?: boolean;
   highlightError?: boolean;
+  /** Hide visually but keep layout (e.g. during flying animation) */
+  hidden?: boolean;
   onClick?: () => void;
   onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
 }
 
-export function Card({ card, faceDown, compact, selected, draggable, highlightError, onClick, onDragStart }: CardProps) {
+export function Card({ card, faceDown, compact, selected, draggable, highlightError, hidden, onClick, onDragStart }: CardProps) {
+  const hiddenStyle = hidden ? { visibility: 'hidden' as const } : undefined;
   if (faceDown) {
     return (
       <div
         className={`game-card game-card-facedown ${compact ? 'game-card-compact' : ''} ${onClick ? 'game-card-clickable' : ''} ${selected ? 'game-card-selected' : ''} ${highlightError ? 'game-card-tonj-highlight' : ''}`}
+        style={hiddenStyle}
         onClick={onClick}
         role={onClick ? 'button' : undefined}
       >
@@ -53,6 +57,7 @@ export function Card({ card, faceDown, compact, selected, draggable, highlightEr
   return (
     <div
       className={`game-card ${compact ? 'game-card-compact' : ''} ${onClick || draggable ? 'game-card-clickable' : ''} ${selected ? 'game-card-selected' : ''} ${draggable ? 'game-card-draggable' : ''} ${highlightError ? 'game-card-tonj-highlight' : ''}`}
+      style={hiddenStyle}
       onClick={onClick}
       role={onClick ? 'button' : undefined}
       data-suit={card.suit}

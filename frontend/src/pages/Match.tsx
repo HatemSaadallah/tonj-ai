@@ -35,7 +35,7 @@ export function Match() {
       const le = n?.last_event;
       if (!le || typeof le !== 'object') return;
       const ev = le as Record<string, unknown>;
-      const myIndex = n.players?.findIndex((p) => p.id === guestIdVal) ?? 0;
+      const myIndex = n.players?.findIndex((p: { id: string }) => p.id === guestIdVal) ?? 0;
       if (myIndex < 0) return;
       let player = 0;
       let card: CardType | null = null;
@@ -133,6 +133,17 @@ export function Match() {
 
       <details className="rounded-lg panel p-4">
         <summary className="text-sm text-slate-400 cursor-pointer">Events log</summary>
+        <label className="flex items-center gap-2 mt-2 text-xs text-slate-400 cursor-pointer">
+          <input
+            type="checkbox"
+            defaultChecked={typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tonj_log_state') === '1'}
+            onChange={(e) => {
+              if (e.target.checked) sessionStorage.setItem('tonj_log_state', '1');
+              else sessionStorage.removeItem('tonj_log_state');
+            }}
+          />
+          Debug state (logs card movements & reverts to console)
+        </label>
         <pre
           ref={eventsRef}
           className="text-xs text-slate-300 mt-2 overflow-auto max-h-32"
