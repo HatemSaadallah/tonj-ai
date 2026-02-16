@@ -1,13 +1,29 @@
 /**
  * Card game sound effects using the Web Audio API.
  * No external files needed — all sounds are synthesised.
+ * AudioContext requires a user gesture; we create it on first click/tap/key to avoid console spam.
  */
 
 let ctx: AudioContext | null = null;
 
-function getCtx(): AudioContext {
-  if (!ctx) ctx = new AudioContext();
-  if (ctx.state === 'suspended') ctx.resume();
+function setupUnlock(): void {
+  const unlock = () => {
+    if (!ctx) {
+      ctx = new AudioContext();
+    }
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  };
+  ['click', 'keydown', 'touchstart'].forEach((ev) =>
+    document.addEventListener(ev, unlock, { once: true, passive: true, capture: true }),
+  );
+}
+setupUnlock();
+
+function getCtx(): AudioContext | null {
+  if (!ctx) return null;
+  if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   return ctx;
 }
 
@@ -61,6 +77,7 @@ function tone(
 /** Short snap — card placed on a pile */
 export function playCardPlace(): void {
   const ac = getCtx();
+  if (!ac) return;
   const n = noise(ac, 0.06, 0.4, [800, 4000]);
   n.start(ac.currentTime);
   n.stop(ac.currentTime + 0.06);
@@ -69,6 +86,7 @@ export function playCardPlace(): void {
 /** Lighter flick — card picked up / flipped */
 export function playCardFlip(): void {
   const ac = getCtx();
+  if (!ac) return;
   const n = noise(ac, 0.04, 0.25, [2000, 6000]);
   n.start(ac.currentTime);
   n.stop(ac.currentTime + 0.04);
@@ -77,6 +95,7 @@ export function playCardFlip(): void {
 /** Slide sound — card dealt / drawn from hand */
 export function playCardDraw(): void {
   const ac = getCtx();
+  if (!ac) return;
   const n = noise(ac, 0.1, 0.3, [600, 3000]);
   n.start(ac.currentTime);
   n.stop(ac.currentTime + 0.1);
@@ -85,6 +104,7 @@ export function playCardDraw(): void {
 /** Discard — softer thud */
 export function playCardDiscard(): void {
   const ac = getCtx();
+  if (!ac) return;
   const n = noise(ac, 0.08, 0.3, [400, 2000]);
   n.start(ac.currentTime);
   n.stop(ac.currentTime + 0.08);
@@ -93,6 +113,7 @@ export function playCardDiscard(): void {
 /** Foundation stack — satisfying ding */
 export function playFoundation(): void {
   const ac = getCtx();
+  if (!ac) return;
   const t = tone(ac, 880, 0.2, 0.15, 'sine');
   t.start(ac.currentTime);
   t.stop(ac.currentTime + 0.2);
@@ -105,6 +126,7 @@ export function playFoundation(): void {
 /** Tonj alert — dramatic descending tone */
 export function playTonj(): void {
   const ac = getCtx();
+  if (!ac) return;
   const osc = ac.createOscillator();
   osc.type = 'sawtooth';
   osc.frequency.setValueAtTime(600, ac.currentTime);
@@ -122,6 +144,7 @@ export function playTonj(): void {
 /** Timer warning — short beep when running low */
 export function playTimerTick(): void {
   const ac = getCtx();
+  if (!ac) return;
   const t = tone(ac, 1000, 0.08, 0.08, 'square');
   t.start(ac.currentTime);
   t.stop(ac.currentTime + 0.08);
@@ -130,6 +153,7 @@ export function playTimerTick(): void {
 /** Game over — two-note chime */
 export function playGameOver(): void {
   const ac = getCtx();
+  if (!ac) return;
   const t1 = tone(ac, 523, 0.3, 0.15, 'sine');
   t1.start(ac.currentTime);
   t1.stop(ac.currentTime + 0.3);

@@ -19,13 +19,40 @@ export function useMatchSocket(
   const [matchState, setMatchState] = useState<unknown>(null);
   const stateVersionRef = useRef<number>(0);
   const stateRef = useRef<unknown>(null);
-  stateRef.current = matchState;
   const [guestId, setGuestId] = useState<string | null>(null);
   const [events, setEvents] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [tonjTrigger, setTonjTrigger] = useState(0);
   const wsRef = useRef<WebSocket | null>(null);
   const guestIdRef = useRef<string | null>(null);
+  const optionsRef = useRef(options);
+  const pendingUpdateRef = useRef<{ state: unknown; event?: unknown; version: number } | null>(null);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const BATCH_MS = 0;
+
+  const flushPendingUpdate = () => {
+    flushTimerRef.current = null;
+    const p = pendingUpdateRef.current;
+    pendingUpdateRef.current = null;
+    if (p == null || p.state == null || !mountedRef.current) return;
+    const next = p.state;
+    const version = p.version;
+    if (version >= stateVersionRef.current) {
+      stateVersionRef.current = version;
+      logStateDiff(stateRef.current, next, version, 'match_update');
+      optionsRef.current?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
+      setMatchState(next);
+    }
+    if (p.event && typeof p.event === 'object' && 'Tonj' in (p.event as object)) {
+      setTonjTrigger((t) => t + 1);
+    }
+  };
+
+  const scheduleBatchFlush = () => {
+    if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+    flushTimerRef.current = setTimeout(flushPendingUpdate, BATCH_MS);
+  };
 
   const log = (msg: string) => {
     setEvents((prev) => [...prev.slice(-98), msg]);
@@ -42,10 +69,21 @@ export function useMatchSocket(
     }
   };
 
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    stateRef.current = matchState;
+  }, [matchState]);
+
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
+
   useEffect(() => {
     if (!matchId) return;
 
     let mounted = true;
+    mountedRef.current = true;
 
     const run = async () => {
       try {
@@ -79,9 +117,14 @@ export function useMatchSocket(
           log(`[ws] recv kind=${msg.kind}`);
           console.log('[WS RECV]', msg.kind, msg.payload);
           if (msg.kind === 'match_state') {
+            pendingUpdateRef.current = null;
+            if (flushTimerRef.current) {
+              clearTimeout(flushTimerRef.current);
+              flushTimerRef.current = null;
+            }
             const next = msg.payload;
             logStateDiff(stateRef.current, next, 0, 'match_state');
-            options?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
+            optionsRef.current?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
             setMatchState(next);
             stateVersionRef.current = 0; // reset so next match_update (version >= 1) will apply
           }
@@ -90,15 +133,10 @@ export function useMatchSocket(
             const next = p.state;
             const version = typeof p.version === 'number' ? p.version : 0;
             if (next != null && version >= stateVersionRef.current) {
-              stateVersionRef.current = version;
-              logStateDiff(stateRef.current, next, version, 'match_update');
-              options?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
-              setMatchState(next);
+              pendingUpdateRef.current = { state: next, event: p.event, version };
+              scheduleBatchFlush();
             } else if (next != null && version < stateVersionRef.current) {
               logStateDiff(stateRef.current, next, version, 'skip');
-            }
-            if (p.event && typeof p.event === 'object' && 'Tonj' in (p.event as object)) {
-              setTonjTrigger((t) => t + 1);
             }
           }
           if (msg.kind === 'match_event' && msg.payload && typeof msg.payload === 'object' && 'Tonj' in msg.payload) {
@@ -118,9 +156,17 @@ export function useMatchSocket(
     run();
     return () => {
       mounted = false;
+      mountedRef.current = false;
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+      pendingUpdateRef.current = null;
       wsRef.current?.close();
       wsRef.current = null;
     };
+    // options/scheduleBatchFlush are stable via refs; reconnect only when matchId changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matchId]);
 
   return { matchState, guestId, events, connected, tonjTrigger, send, log };

@@ -4,6 +4,8 @@ import { useMatchSocket } from '../useMatchSocket';
 import { GameBoard } from '../components/GameBoard';
 import { isGameState } from '../game-types';
 import type { Card as CardType } from '../game-types';
+import { canFlipWaste } from '../legal-moves';
+import { moveFlipWasteIntoHand } from '../moves';
 
 function eventToZone(lastEvent: Record<string, unknown>, player: number): string | null {
   if (lastEvent.CardPlayed && typeof lastEvent.CardPlayed === 'object') {
@@ -82,6 +84,20 @@ export function Match() {
       ? matchState.players.findIndex((p) => p.id === guestId)
       : 0;
   const validIndex = myIndex >= 0 ? myIndex : 0;
+
+  const lastAutoFlipRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!isGameState(matchState) || !connected) return;
+    if (matchState.status !== 'InProgress') return;
+    if (matchState.turn_player !== validIndex) return;
+    if (!canFlipWaste(matchState, validIndex)) return;
+    const p = matchState.players[validIndex];
+    const key = `${matchState.turn_player}-${p?.hand?.length ?? 0}-${p?.waste?.length ?? 0}`;
+    if (lastAutoFlipRef.current === key) return;
+    lastAutoFlipRef.current = key;
+    send('play_move', moveFlipWasteIntoHand());
+  }, [matchState, connected, validIndex, send]);
 
   const handleMove = (payload: unknown) => {
     send('play_move', payload);

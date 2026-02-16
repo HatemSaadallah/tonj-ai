@@ -70,15 +70,26 @@ export function reserveHasPlay(state: GameState, playerIndex: number): boolean {
   return cardHasAnyPlay(state, reserveTop, playerIndex);
 }
 
+/** Can flip waste into hand (hand empty, waste has cards). */
+export function canFlipWaste(state: GameState, playerIndex: number): boolean {
+  if (state.status !== 'InProgress' || state.turn_player !== playerIndex) {
+    return false;
+  }
+  const p = state.players[playerIndex];
+  if (p.staged_hand) return false;
+  if (reserveHasPlay(state, playerIndex)) return false;
+  return p.hand.length === 0 && p.waste.length > 0;
+}
+
+/** Can draw (reveal) top card from hand. Hand must have cards. */
 export function canDrawFromHand(state: GameState, playerIndex: number): boolean {
   if (state.status !== 'InProgress' || state.turn_player !== playerIndex) {
     return false;
   }
   const p = state.players[playerIndex];
   if (p.staged_hand) return false;
-  // Must play reserve first if it has any legal move
   if (reserveHasPlay(state, playerIndex)) return false;
-  return p.hand.length > 0 || (p.waste.length > 0 && p.hand.length === 0);
+  return p.hand.length > 0;
 }
 
 export function canDiscard(state: GameState, playerIndex: number): boolean {
@@ -207,6 +218,9 @@ export function getLegalMoves(state: GameState, playerIndex: number): LegalMove[
     moves.push({ type: 'discard', card: me.staged_hand });
   }
 
+  if (canFlipWaste(state, playerIndex)) {
+    moves.push({ type: 'flip_waste' });
+  }
   if (canDrawFromHand(state, playerIndex)) {
     moves.push({ type: 'draw' });
   }

@@ -278,49 +278,63 @@ impl MatchManager {
                             .await
                             .unwrap_or_else(|| legal[0].clone());
                         tracing::info!(match_id = %match_id, mv = ?mv, "auto-play move");
-                        if let Err(e) = state.apply_move(player, mv.clone()) {
-                            tracing::warn!(match_id = %match_id, error = ?e, mv = ?mv, "auto-play apply_move FAILED");
+
+                        // Check for cycle BEFORE applying: simulate move, if result would repeat state use meaningful move instead
+                        let would_cycle = {
+                            let mut sim = state.clone();
+                            if sim.apply_move(player, mv.clone()).is_ok() {
+                                let turn_ended = sim.turn_player != player;
+                                !turn_ended && recent_fingerprints.contains(&sim.loop_fingerprint())
+                            } else {
+                                false
+                            }
+                        };
+
+                        let (mv_to_apply, force_end) = if would_cycle {
+                            if let Some(meaningful) = pick_meaningful_move(&legal, &state, player) {
+                                tracing::info!(match_id = %match_id, mv = ?meaningful, "state cycle avoided, using meaningful move");
+                                (meaningful, false)
+                            } else if state.players[player].staged_hand.is_some() {
+                                if let Some(discard) = legal.iter().find(|m| matches!(m, Move::DiscardToWaste { .. })) {
+                                    tracing::info!(match_id = %match_id, "cycle avoid: discard staged card (turn ends)");
+                                    (discard.clone(), false)
+                                } else {
+                                    tracing::info!(match_id = %match_id, "cycle avoid: no discard available, passing turn");
+                                    (mv.clone(), true)
+                                }
+                            } else {
+                                tracing::info!(match_id = %match_id, "cycle avoid: no draw/discard possible, passing turn");
+                                (mv.clone(), true)
+                            }
+                        } else {
+                            (mv, false)
+                        };
+
+                        if force_end {
+                            recent_fingerprints.clear();
+                            state.force_end_turn();
+                            broadcast_and_schedule!();
                             continue;
                         }
-                        // State cycle detection: only when turn did NOT end (e.g. DiscardToWaste ends turn—
-                        // we must not run cycle logic then, or force_end_turn would give the turn back to the AI)
+
+                        if matches!(mv_to_apply, Move::DiscardToWaste { .. }) {
+                            recent_fingerprints.clear();
+                        }
+                        if let Err(e) = state.apply_move(player, mv_to_apply.clone()) {
+                            tracing::warn!(match_id = %match_id, error = ?e, mv = ?mv_to_apply, "auto-play apply_move FAILED");
+                            continue;
+                        }
+
                         let turn_ended = state.turn_player != player;
                         if turn_ended {
                             recent_fingerprints.clear();
                         }
                         let fp = state.loop_fingerprint();
-                        if !turn_ended && recent_fingerprints.contains(&fp) {
-                            tracing::info!(match_id = %match_id, "state cycle detected, trying meaningful move");
-                            let legal_now = state.legal_moves(player);
-                            if let Some(meaningful) = pick_meaningful_move(&legal_now, &state, player) {
-                                if state.apply_move(player, meaningful.clone()).is_ok() {
-                                    tracing::info!(match_id = %match_id, mv = ?meaningful, "cycle break: applied meaningful move");
-                                    recent_fingerprints.push_back(state.loop_fingerprint());
-                                    if recent_fingerprints.len() > 6 {
-                                        recent_fingerprints.pop_front();
-                                    }
-                                    broadcast_and_schedule!();
-                                    continue;
-                                }
+                        if !turn_ended {
+                            recent_fingerprints.push_back(fp);
+                            if recent_fingerprints.len() > 6 {
+                                recent_fingerprints.pop_front();
                             }
-                            // Turn ends only on DiscardToWaste or Tonj. Prefer discard when we have a staged card.
-                            if state.players[player].staged_hand.is_some() {
-                                if let Some(discard) = legal_now.iter().find(|m| matches!(m, Move::DiscardToWaste { .. })) {
-                                    let _ = state.apply_move(player, discard.clone());
-                                    tracing::info!(match_id = %match_id, "cycle break: discard staged card (turn ends)");
-                                }
-                            } else {
-                                // Sole exception: hand+waste empty, only house moves — must end to prevent infinite loop
-                                tracing::info!(match_id = %match_id, "cycle break: no draw/discard possible, passing turn");
-                                state.force_end_turn();
-                            }
-                            recent_fingerprints.clear();
-                            broadcast_and_schedule!();
-                            continue;
-                        }
-                        recent_fingerprints.push_back(fp);
-                        if recent_fingerprints.len() > 6 {
-                            recent_fingerprints.pop_front();
                         }
                         broadcast_and_schedule!();
                     }
@@ -506,19 +520,23 @@ fn pick_meaningful_move(legal: &[Move], state: &GameState, player: usize) -> Opt
     if let Some(mv) = legal.iter().find(|m| is_reserve(m) && !is_house(m)) {
         return Some((*mv).clone());
     }
-    // 4. Draw from hand (flip and use from hand pile)
+    // 4. Flip waste into hand (when hand empty)
+    if let Some(mv) = legal.iter().find(|m| matches!(m, Move::FlipWasteIntoHand)) {
+        return Some((*mv).clone());
+    }
+    // 5. Draw from hand (reveal top card)
     if let Some(mv) = legal.iter().find(|m| matches!(m, Move::DrawFromHand)) {
         return Some((*mv).clone());
     }
-    // 5. Discard to waste
+    // 6. Discard to waste
     if let Some(mv) = legal.iter().find(|m| matches!(m, Move::DiscardToWaste { .. })) {
         return Some((*mv).clone());
     }
-    // 6. Reserve → house (still progress: using reserve)
+    // 7. Reserve → house (still progress: using reserve)
     if let Some(mv) = legal.iter().find(|m| is_reserve(m)) {
         return Some((*mv).clone());
     }
-    // 7. Staged hand → any (play the drawn card; must not leave it unplayed or force_end_turn would leave staged card)
+    // 8. Staged hand → any (play the drawn card; must not leave it unplayed or force_end_turn would leave staged card)
     let staged = state.players[player].staged_hand;
     if let Some(mv) = legal.iter().find(|m| {
         if let Move::Play { card, .. } = m {
@@ -567,11 +585,15 @@ fn pick_auto_move(state: &GameState, player: usize) -> Option<Move> {
     if let Some(mv) = moves.iter().find(|m| matches!(m, Move::Play { .. })) {
         return Some(mv.clone());
     }
-    // 5. Draw from hand
+    // 5. Flip waste into hand
+    if let Some(mv) = moves.iter().find(|m| matches!(m, Move::FlipWasteIntoHand)) {
+        return Some(mv.clone());
+    }
+    // 6. Draw from hand
     if let Some(mv) = moves.iter().find(|m| matches!(m, Move::DrawFromHand)) {
         return Some(mv.clone());
     }
-    // 6. Discard to waste
+    // 7. Discard to waste
     if let Some(mv) = moves.iter().find(|m| matches!(m, Move::DiscardToWaste { .. })) {
         return Some(mv.clone());
     }

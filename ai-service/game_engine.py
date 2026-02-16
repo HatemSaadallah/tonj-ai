@@ -152,6 +152,18 @@ def _card_has_any_play(state: dict, card: dict, player: int) -> bool:
     return _can_load_opponent_reserve(state, card, opp) or _can_load_opponent_waste(state, card, opp)
 
 
+def _can_flip_waste(state: dict, player: int) -> bool:
+    me = state["players"][player]
+    if me.get("staged_hand"):
+        return False
+    if me.get("hand") or not me.get("waste"):
+        return False
+    reserve_top = me.get("reserve") and me["reserve"][-1]
+    if reserve_top and _card_has_any_play(state, reserve_top, player):
+        return False
+    return True
+
+
 def _can_draw_from_hand(state: dict, player: int) -> bool:
     me = state["players"][player]
     if me.get("staged_hand"):
@@ -159,11 +171,7 @@ def _can_draw_from_hand(state: dict, player: int) -> bool:
     reserve_top = me.get("reserve") and me["reserve"][-1]
     if reserve_top and _card_has_any_play(state, reserve_top, player):
         return False
-    if me.get("hand"):
-        return True
-    if me.get("waste"):
-        return True
-    return False
+    return bool(me.get("hand"))
 
 
 def _must_discard(state: dict, player: int) -> bool:
@@ -194,8 +202,10 @@ def legal_moves(state: dict, player: int) -> list[dict]:
             moves.append({"Play": {"card": dict(card), "target": {"OpponentWaste": {"player": opp}}}})
     if _must_discard(state, player) and me.get("staged_hand"):
         moves.append({"DiscardToWaste": {"card": dict(me["staged_hand"])}})
+    if _can_flip_waste(state, player) and not _must_discard(state, player):
+        moves.append({"FlipWasteIntoHand": None})
     if _can_draw_from_hand(state, player) and not _must_discard(state, player):
-        moves.append("DrawFromHand")
+        moves.append({"DrawFromHand": None})
     return moves
 
 
@@ -245,21 +255,21 @@ def apply_move(state: dict, player: int, mv: Any) -> bool:
     if state.get("status") != "InProgress" or state.get("turn_player") != player:
         return False
 
-    if mv == "DrawFromHand":
+    if mv == "FlipWasteIntoHand" or (isinstance(mv, dict) and "FlipWasteIntoHand" in mv):
         me = state["players"][player]
-        if me.get("staged_hand"):
+        if me.get("staged_hand") or me.get("hand") or not me.get("waste"):
+            return False
+        me["hand"] = list(reversed(me["waste"]))
+        me["waste"] = []
+        return True
+
+    if mv == "DrawFromHand" or (isinstance(mv, dict) and "DrawFromHand" in mv):
+        me = state["players"][player]
+        if me.get("staged_hand") or not me.get("hand"):
             return False
         triggers_tonj = _has_foundation_play(state, player)
-        if me.get("hand"):
-            card = me["hand"].pop()
-            me["staged_hand"] = card
-        elif me.get("waste"):
-            me["hand"] = list(reversed(me["waste"]))
-            me["waste"] = []
-            card = me["hand"].pop()
-            me["staged_hand"] = card
-        else:
-            return False
+        card = me["hand"].pop()
+        me["staged_hand"] = card
         if triggers_tonj:
             state["turn_player"] = 1 - player
             _maybe_flip_waste(state, 1 - player)
@@ -349,7 +359,7 @@ def _has_play_move(state: dict, player: int) -> bool:
 
 
 def _end_turn_or_continue(state: dict, player: int) -> None:
-    if _has_play_move(state, player) or _can_draw_from_hand(state, player):
+    if _has_play_move(state, player) or _can_draw_from_hand(state, player) or _can_flip_waste(state, player):
         return
     me = state["players"][player]
     if not me.get("hand"):

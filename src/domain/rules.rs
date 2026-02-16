@@ -133,6 +133,9 @@ pub enum ZoneTarget {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Move {
+    /// Flip waste pile into hand (when hand empty). Does not draw/reveal the top card.
+    FlipWasteIntoHand,
+    /// Draw (reveal) the top card from hand to staged. Hand must have cards.
     DrawFromHand,
     Play { card: Card, target: ZoneTarget },
     DiscardToWaste { card: Card },
@@ -142,6 +145,8 @@ pub enum Move {
 pub enum GameEvent {
     CardPlayed { player: usize, card: Card, target: ZoneTarget },
     Discarded { player: usize, card: Card },
+    /// Waste flipped into hand (no card drawn)
+    FlipWasteIntoHand { player: usize },
     /// Player drew a card from hand (staged for play or discard)
     DrawFromHand { player: usize },
     /// Auto-Tonj: player missed a mandatory foundation play, turn stolen.
@@ -282,6 +287,9 @@ impl GameState {
                 moves.push(Move::DiscardToWaste { card });
             }
         }
+        if self.can_flip_waste(player) && !self.must_discard(player) {
+            moves.push(Move::FlipWasteIntoHand);
+        }
         if self.can_draw_from_hand(player) && !self.must_discard(player) {
             moves.push(Move::DrawFromHand);
         }
@@ -306,8 +314,24 @@ impl GameState {
         cards
     }
 
-    /// Per rules: "If the card is not suitable, the player moves to the cards on the right side."
-    /// So draw from hand only when reserve is empty OR reserve top has no legal play.
+    /// Flip waste into hand: hand empty, waste non-empty. Reserve blocks if it has a play.
+    fn can_flip_waste(&self, player: usize) -> bool {
+        let me = &self.players[player];
+        if me.staged_hand.is_some() {
+            return false;
+        }
+        if !me.hand.is_empty() || me.waste.is_empty() {
+            return false;
+        }
+        if let Some(&reserve_top) = me.reserve.last() {
+            if self.card_has_any_play(reserve_top, player) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Draw from hand: hand has cards (flip must have happened first if hand was empty).
     fn can_draw_from_hand(&self, player: usize) -> bool {
         let me = &self.players[player];
         if me.staged_hand.is_some() {
@@ -315,16 +339,10 @@ impl GameState {
         }
         if let Some(&reserve_top) = me.reserve.last() {
             if self.card_has_any_play(reserve_top, player) {
-                return false; // must try reserve first
+                return false;
             }
         }
-        if !me.hand.is_empty() {
-            return true;
-        }
-        if me.waste.is_empty() {
-            return false;
-        }
-        true
+        !me.hand.is_empty()
     }
 
     fn card_has_any_play(&self, card: Card, player: usize) -> bool {
@@ -402,23 +420,30 @@ impl GameState {
             return Err(RulesError::IllegalMove);
         }
         let result = match mv {
+            Move::FlipWasteIntoHand => {
+                if self.players[player].staged_hand.is_some() {
+                    return Err(RulesError::IllegalMove);
+                }
+                let me = &mut self.players[player];
+                if !me.hand.is_empty() || me.waste.is_empty() {
+                    return Err(RulesError::IllegalMove);
+                }
+                std::mem::swap(&mut me.hand, &mut me.waste);
+                me.hand.reverse();
+                self.last_event = Some(GameEvent::FlipWasteIntoHand { player });
+                Ok(())
+            }
             Move::DrawFromHand => {
                 if self.players[player].staged_hand.is_some() {
                     return Err(RulesError::IllegalMove);
                 }
                 let triggers_tonj = self.has_foundation_play(player);
                 let me = &mut self.players[player];
-                if !me.hand.is_empty() {
-                    let card = me.hand.pop().unwrap();
-                    me.staged_hand = Some(card);
-                } else if me.waste.is_empty() {
+                if me.hand.is_empty() {
                     return Err(RulesError::IllegalMove);
-                } else {
-                    std::mem::swap(&mut me.hand, &mut me.waste);
-                    me.hand.reverse();
-                    let card = me.hand.pop().unwrap();
-                    me.staged_hand = Some(card);
                 }
+                let card = me.hand.pop().unwrap();
+                me.staged_hand = Some(card);
                 if triggers_tonj {
                     self.turn_player = 1 - player;
                     self.maybe_flip_waste_into_hand(self.turn_player);

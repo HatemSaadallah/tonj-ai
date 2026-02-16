@@ -114,6 +114,10 @@ def moves_eq(a: Any, b: Any) -> bool:
             return _play_eq(a["Play"], b["Play"])
         if "DiscardToWaste" in a and "DiscardToWaste" in b:
             return _card_eq(a["DiscardToWaste"]["card"], b["DiscardToWaste"]["card"])
+        if "FlipWasteIntoHand" in a and "FlipWasteIntoHand" in b:
+            return True
+        if "DrawFromHand" in a and "DrawFromHand" in b:
+            return True
     return False
 
 

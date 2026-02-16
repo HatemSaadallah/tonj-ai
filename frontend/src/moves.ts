@@ -1,5 +1,9 @@
 import type { Card, ZoneTarget } from './game-types';
 
+export function moveFlipWasteIntoHand(): unknown {
+  return { FlipWasteIntoHand: null };
+}
+
 export function moveDrawFromHand(): unknown {
   return { DrawFromHand: null };
 }
