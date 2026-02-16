@@ -1,0 +1,35 @@
+# Production deployment
+# Usage: docker compose -f docker-compose.prod.yml up -d
+
+services:
+  mongodb:
+    image: mongo:7
+    restart: always
+    volumes:
+      - mongo_data:/data/db
+
+  ai-service:
+    build: ./ai-service
+    restart: always
+    volumes:
+      - ./ai-service/models:/app/models
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: always
+    env_file:
+      - .env
+    environment:
+      - BIND_ADDR=0.0.0.0:3000
+      - MONGO_URI=mongodb://mongodb:27017
+      - AI_SERVICE_URL=http://ai-service:3003
+    ports:
+      - "3000:3000"
+    depends_on:
+      - mongodb
+      - ai-service
+
+volumes:
+  mongo_data:
