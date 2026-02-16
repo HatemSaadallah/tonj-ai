@@ -1,0 +1,13 @@
+# Training/generated data (often GBs)
+data/
+
+# Models are mounted at runtime, not needed in image
+models/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/

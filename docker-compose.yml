@@ -6,27 +6,6 @@ services:
       - "27017:27017"
     volumes:
       - mongo_data:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.runCommand({ ping: 1 })"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  app:
-    build: .
-    restart: unless-stopped
-    env_file:
-      - .env.example
-    ports:
-      - "3000:3000"
-    depends_on:
-      mongodb:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/healthz"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
 
   ai-service:
     build: ./ai-service
@@ -35,12 +14,6 @@ services:
       - "3003:3003"
     volumes:
       - ./ai-service/models:/app/models
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3003/healthz')"]
-      interval: 5s
-      timeout: 3s
-      retries: 3
-      start_period: 10s
 
   backend-dev:
     build:
@@ -59,10 +32,8 @@ services:
       - tonj-cargo-git:/usr/local/cargo/git
       - tonj-target:/app/target
     depends_on:
-      mongodb:
-        condition: service_healthy
-      ai-service:
-        condition: service_healthy
+      - mongodb
+      - ai-service
 
   frontend-dev:
     build:

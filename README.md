@@ -33,8 +33,6 @@ docker compose up --build backend-dev frontend-dev ai-service mongodb
 ```bash
 cd frontend && npm run build
 cargo build --release
-# or
-docker compose up --build app mongodb
 ```
 
 ## Environment
