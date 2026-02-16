@@ -133,15 +133,6 @@ async fn handle_client_message(
                 Err(e) => tracing::warn!(user_id = %user_id, error = %e, "ws play_move parse FAILED"),
             }
         }
-        "resign" => {
-            let _ = handle
-                .tx
-                .send(MatchCommand::PlayerMove {
-                    user_id,
-                    mv: Move::Resign,
-                })
-                .await;
-        }
         "ping" => {}
         _ => {}
     }

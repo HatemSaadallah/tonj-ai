@@ -77,8 +77,6 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
     state, legalMovesRef, legalMoves, animateAndMove, (c) => interaction.setSelectedCard(c),
   );
 
-  const oppIndex = 1 - myIndex;
-
   // Shared prop bundles for PlayerArea and CenterArea
   const sharedProps = {
     renderDraggableCard: interaction.renderDraggableCard,
@@ -102,7 +100,6 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
         <PlayerArea
           state={state}
           playerIdx={1}
-          oppIndex={oppIndex}
           isMe={myIndex === 1}
           timeLeft={timeLeft}
           canIDraw={canIDraw}
@@ -119,7 +116,6 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
         <PlayerArea
           state={state}
           playerIdx={0}
-          oppIndex={oppIndex}
           isMe={myIndex === 0}
           timeLeft={timeLeft}
           canIDraw={canIDraw}

@@ -61,8 +61,7 @@ export type ZoneTarget =
 export type Move =
   | 'DrawFromHand'
   | { Play: { card: Card; target: ZoneTarget } }
-  | { DiscardToWaste: { card: Card } }
-  | 'Resign';
+  | { DiscardToWaste: { card: Card } };
 
 export function isGameState(x: unknown): x is GameState {
   if (!x || typeof x !== 'object') return false;

@@ -136,7 +136,6 @@ pub enum Move {
     DrawFromHand,
     Play { card: Card, target: ZoneTarget },
     DiscardToWaste { card: Card },
-    Resign,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -397,17 +396,6 @@ impl GameState {
         if self.status != GameStatus::InProgress {
             return Err(RulesError::GameFinished);
         }
-        match mv {
-            Move::Resign => {
-                self.status = GameStatus::Finished;
-                self.turn_deadline_ms = None;
-                self.last_event = Some(GameEvent::GameEnd {
-                    winner: 1 - player,
-                });
-                return Ok(());
-            }
-            _ => {}
-        }
         if player != self.turn_player {
             return Err(RulesError::IllegalMove);
         }
@@ -473,7 +461,6 @@ impl GameState {
                 }
                 Ok(())
             }
-            Move::Resign => Err(RulesError::IllegalMove),
         };
         if result.is_ok() {
             self.reset_deadline();

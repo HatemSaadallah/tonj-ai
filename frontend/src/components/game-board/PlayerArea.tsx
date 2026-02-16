@@ -8,7 +8,6 @@ import type { DropZone } from './types';
 interface PlayerAreaProps {
   state: GameState;
   playerIdx: number;
-  oppIndex: number;
   isMe: boolean;
   timeLeft: number;
   canIDraw: boolean;
@@ -42,7 +41,6 @@ interface PlayerAreaProps {
 export function PlayerArea({
   state,
   playerIdx,
-  oppIndex,
   isMe,
   timeLeft,
   canIDraw,

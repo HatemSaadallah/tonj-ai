@@ -4,10 +4,6 @@ export function moveDrawFromHand(): unknown {
   return { DrawFromHand: null };
 }
 
-export function moveResign(): unknown {
-  return { Resign: null };
-}
-
 export function movePlay(card: Card, target: ZoneTarget): unknown {
   return { Play: { card, target } };
 }

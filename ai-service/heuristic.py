@@ -12,8 +12,6 @@ def move_priority(move_obj) -> int:
     if isinstance(move_obj, str):
         if move_obj == "DrawFromHand":
             return 0
-        if move_obj == "Resign":
-            return -1
         return -1
     if not isinstance(move_obj, dict):
         return -1
@@ -31,8 +29,6 @@ def move_priority(move_obj) -> int:
         return 1
     if "DrawFromHand" in move_obj:
         return 0
-    if "Resign" in move_obj:
-        return -1
     return -1
 
 
