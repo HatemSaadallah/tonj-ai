@@ -21,10 +21,10 @@ def move_priority(move_obj) -> int:
             if "Foundation" in target:
                 return 4
             if "House" in target:
-                return 3
+                return 3  # House consolidation to free slots is valuable
             if "OpponentReserve" in target or "OpponentWaste" in target:
                 return 2
-        return 2  # generic play
+        return 2
     if "DiscardToWaste" in move_obj:
         return 1
     if "DrawFromHand" in move_obj:
@@ -37,7 +37,6 @@ def select_move_index(legal_moves: list, state: dict, player: int) -> Optional[i
     if not legal_moves:
         return None
 
-    # Sort by priority descending (best first)
     indexed = [(i, move_priority(m)) for i, m in enumerate(legal_moves)]
     indexed.sort(key=lambda x: -x[1])
     return indexed[0][0]

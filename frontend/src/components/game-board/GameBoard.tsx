@@ -13,7 +13,7 @@ import { PlayerArea } from './PlayerArea';
 import { CenterArea } from './CenterArea';
 import { FlyingCardOverlay } from './FlyingCardOverlay';
 
-export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps) {
+export function GameBoard({ state, myIndex, connected, onMove, animationTriggerRef }: GameBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null);
   const legalMovesRef = useRef<LegalMove[]>([]);
 
@@ -44,7 +44,13 @@ export function GameBoard({ state, myIndex, connected, onMove }: GameBoardProps)
 
   // Hooks
   const timeLeft = useTurnTimer(state);
-  const { flyingCards, animateAndMove, removeFlyingCard, getZoneRect } = useCardAnimation(boardRef, onMove);
+  const { flyingCards, animateAndMove, animateOnly, removeFlyingCard, getZoneRect } = useCardAnimation(boardRef, onMove);
+  useEffect(() => {
+    if (animationTriggerRef) animationTriggerRef.current = animateOnly;
+    return () => {
+      if (animationTriggerRef) animationTriggerRef.current = null;
+    };
+  }, [animateOnly, animationTriggerRef]);
   // Detect Tonj event
   const lastEvent = state.last_event as Record<string, unknown> | null;
   const isTonjEvent = lastEvent && typeof lastEvent === 'object' && 'Tonj' in lastEvent;

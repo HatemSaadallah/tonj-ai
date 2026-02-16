@@ -31,31 +31,44 @@ ACTION_DIM = 256
 
 
 class TonjDataset(Dataset):
-    def __init__(self, path: str, max_samples=None):
+    def __init__(self, path: str, max_samples=None, verbose=True):
         self.samples = []
+        print("Loading dataset...", file=sys.stderr, flush=True)
         with open(path) as f:
             for i, line in enumerate(f):
-                if max_samples and i >= max_samples:
+                if max_samples and len(self.samples) >= max_samples:
                     break
-                obj = json.loads(line)
+                if verbose and len(self.samples) > 0 and len(self.samples) % 500_000 == 0:
+                    print(f"  Loaded {len(self.samples):,} samples...", file=sys.stderr, flush=True)
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # skip corrupted/invalid lines
                 mask = obj["legal_mask"]
                 if len(mask) < ACTION_DIM:
                     mask = mask + [0.0] * (ACTION_DIM - len(mask))
                 else:
                     mask = mask[:ACTION_DIM]
                 expert_idx = min(obj["expert_idx"], ACTION_DIM - 1)
+                outcome = obj.get("outcome", 0)  # +1 win, -1 loss, 0 draw (from that player's view)
+                weight = 2.0 if outcome > 0 else (0.3 if outcome < 0 else 1.0)  # prefer winning moves
                 self.samples.append({
                     "state": torch.tensor(obj["state"], dtype=torch.float32),
                     "legal_mask": torch.tensor(mask, dtype=torch.float32),
                     "expert_idx": expert_idx,
+                    "weight": weight,
                 })
+        print(f"Loaded {len(self.samples):,} samples total.", file=sys.stderr, flush=True)
 
     def __len__(self):
         return len(self.samples)
 
     def __getitem__(self, idx):
         s = self.samples[idx]
-        return s["state"], s["legal_mask"], s["expert_idx"]
+        return s["state"], s["legal_mask"], s["expert_idx"], s["weight"]
 
 
 def train():
@@ -85,20 +98,27 @@ def train():
 
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
 
+    n_batches_per_epoch = len(ds) // args.batch_size
+    print(f"Training: {n_batches_per_epoch:,} batches/epoch.", file=sys.stderr, flush=True)
+
     for epoch in range(args.epochs):
         model.train()
         total_loss = 0.0
         n_batches = 0
-        for states, masks, expert_idxs in loader:
+        for batch in loader:
+            states, masks, expert_idxs, weights = batch
             opt.zero_grad()
             logits = model(states)
-            # Mask invalid actions with -inf
             logits = logits.masked_fill(masks < 0.5, -1e9)
-            loss = F.cross_entropy(logits, expert_idxs.long())
+            # Outcome-weighted loss: learn more from winning moves, less from losing
+            loss_per_sample = F.cross_entropy(logits, expert_idxs.long(), reduction="none")
+            loss = (loss_per_sample * weights).mean()
             loss.backward()
             opt.step()
             total_loss += loss.item()
             n_batches += 1
+            if n_batches % 10_000 == 0:
+                print(f"  Epoch {epoch+1} batch {n_batches:,}/{n_batches_per_epoch:,}", file=sys.stderr, flush=True)
         avg = total_loss / n_batches
         print(f"Epoch {epoch+1}/{args.epochs} loss={avg:.4f}")
 

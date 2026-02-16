@@ -41,8 +41,10 @@ async fn main() -> anyhow::Result<()> {
                 .allow_origin([
                     HeaderValue::from_static("http://localhost:3000"),
                     HeaderValue::from_static("http://localhost:3001"),
+                    HeaderValue::from_static("http://localhost:3002"),
                     HeaderValue::from_static("http://127.0.0.1:3000"),
                     HeaderValue::from_static("http://127.0.0.1:3001"),
+                    HeaderValue::from_static("http://127.0.0.1:3002"),
                 ])
                 .allow_credentials(true)
                 .allow_methods([http::Method::GET, http::Method::POST, http::Method::OPTIONS])

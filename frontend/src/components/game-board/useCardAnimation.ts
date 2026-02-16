@@ -57,10 +57,25 @@ export function useCardAnimation(
     [getCardRect, onMove],
   );
 
+  /** Launch a flying card animation only (no move) — for opponent/AI moves from WebSocket */
+  const animateOnly = useCallback(
+    (card: CardType, toZone: string) => {
+      if (toZone.startsWith('foundation')) playFoundation();
+      else if (toZone.startsWith('waste')) playCardDiscard();
+      else playCardPlace();
+
+      const fromRect = getCardRect(card);
+      if (!fromRect) return;
+      const id = ++flyIdRef.current;
+      setFlyingCards((prev) => [...prev, { card, fromRect, toZone, id }]);
+    },
+    [getCardRect],
+  );
+
   /** Remove a flying card after animation completes */
   const removeFlyingCard = useCallback((id: number) => {
     setFlyingCards((prev) => prev.filter((fc) => fc.id !== id));
   }, []);
 
-  return { flyingCards, animateAndMove, removeFlyingCard, getZoneRect };
+  return { flyingCards, animateAndMove, animateOnly, removeFlyingCard, getZoneRect };
 }

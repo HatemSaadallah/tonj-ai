@@ -142,6 +142,8 @@ pub enum Move {
 pub enum GameEvent {
     CardPlayed { player: usize, card: Card, target: ZoneTarget },
     Discarded { player: usize, card: Card },
+    /// Player drew a card from hand (staged for play or discard)
+    DrawFromHand { player: usize },
     /// Auto-Tonj: player missed a mandatory foundation play, turn stolen.
     Tonj { player: usize },
     TurnPassed { next_player: usize },
@@ -421,6 +423,8 @@ impl GameState {
                     self.turn_player = 1 - player;
                     self.maybe_flip_waste_into_hand(self.turn_player);
                     self.last_event = Some(GameEvent::Tonj { player: 1 - player });
+                } else {
+                    self.last_event = Some(GameEvent::DrawFromHand { player });
                 }
                 Ok(())
             }
@@ -560,24 +564,50 @@ impl GameState {
         }
     }
 
-    fn maybe_end_turn(&mut self, player: usize) {
-        let has_play = self.legal_moves_inner(player).iter().any(|m| {
-            matches!(m, Move::Play { .. })
-        });
-        if !has_play && !self.can_draw_from_hand(player) {
-            let me = &self.players[player];
-            if me.hand.is_empty() {
-                self.end_turn();
-            }
-        }
+    /// Turn ends only on DiscardToWaste or Tonj — not automatically when hand is empty.
+    /// This is a no-op; we no longer auto-end when the player has no moves.
+    fn maybe_end_turn(&mut self, _player: usize) {
+        // Intentionally no-op: turn ends only when player discards to waste or gets Tonj'd.
     }
 
     fn end_turn(&mut self) {
         self.turn_player = 1 - self.turn_player;
         self.maybe_flip_waste_into_hand(self.turn_player);
-        self.last_event = Some(GameEvent::TurnPassed {
-            next_player: self.turn_player,
-        });
+        // Don't overwrite Discarded or Tonj — those are the primary turn-ending events for UX
+        let preserve = matches!(
+            self.last_event,
+            Some(GameEvent::Discarded { .. } | GameEvent::Tonj { .. })
+        );
+        if !preserve {
+            self.last_event = Some(GameEvent::TurnPassed {
+                next_player: self.turn_player,
+            });
+        }
+    }
+
+    /// Force end the current turn (e.g. to break infinite house-to-house loops).
+    pub fn force_end_turn(&mut self) {
+        self.end_turn();
+    }
+
+    /// Fingerprint for loop detection: houses and foundations (the parts that can cycle).
+    pub fn loop_fingerprint(&self) -> String {
+        let mut s = String::new();
+        for house in &self.houses {
+            if let Some(c) = house.last() {
+                s.push_str(&format!("{:?}", (c.suit, c.rank, c.deck_id)));
+            } else {
+                s.push('E');
+            }
+        }
+        for f in &self.foundations {
+            if let Some(c) = f.cards.last() {
+                s.push_str(&format!("{:?}", (c.suit, c.rank)));
+            } else {
+                s.push('E');
+            }
+        }
+        s
     }
 
     /// When the turn starts: if hand is empty and waste has cards, flip waste into hand (reversed).

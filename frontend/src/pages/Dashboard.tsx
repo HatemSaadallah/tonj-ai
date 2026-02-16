@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { createMatch, joinMatch } from '../api';
+import { createMatch, joinMatch, getGuest } from '../api';
 
 export function Dashboard() {
   const navigate = useNavigate();
@@ -9,6 +9,11 @@ export function Dashboard() {
   const [inviteCode, setInviteCode] = useState('');
   const [loading, setLoading] = useState<'create' | 'join' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    getGuest().then(() => setReady(true)).catch(() => setReady(true));
+  }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -18,7 +23,11 @@ export function Dashboard() {
       const match = await createMatch(createMode, createMode === 'pvai' ? createDifficulty : undefined);
       navigate(`/match/${match.id}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create match');
+      const msg = err instanceof Error ? err.message : 'Failed to create match';
+      const isNetworkError = /fetch|network|connection|reset/i.test(msg);
+      setError(isNetworkError
+        ? 'Backend not reachable. Ensure Docker is running: docker compose up backend-dev mongodb ai-service'
+        : msg);
     } finally {
       setLoading(null);
     }
@@ -89,10 +98,10 @@ export function Dashboard() {
             )}
             <button
               type="submit"
-              disabled={loading !== null}
+              disabled={loading !== null || !ready}
               className="rounded bg-emerald-600 px-4 py-2 text-sm font-semibold w-full disabled:opacity-50"
             >
-              {loading === 'create' ? 'Creating...' : 'Enter Match'}
+              {!ready ? 'Connecting...' : loading === 'create' ? 'Creating...' : 'Enter Match'}
             </button>
           </form>
         </div>

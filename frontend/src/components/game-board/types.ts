@@ -13,6 +13,8 @@ export interface GameBoardProps {
   myIndex: number;
   connected: boolean;
   onMove: (payload: unknown) => void;
+  /** When set, GameBoard will register animateOnly for AI move animations */
+  animationTriggerRef?: React.MutableRefObject<((card: CardType, toZone: string) => void) | null>;
 }
 
 /** Encode a drop zone as a string for matching. */

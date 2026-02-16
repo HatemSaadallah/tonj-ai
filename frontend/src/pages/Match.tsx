@@ -1,13 +1,62 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useMatchSocket } from '../useMatchSocket';
 import { GameBoard } from '../components/GameBoard';
 import { isGameState } from '../game-types';
+import type { Card as CardType } from '../game-types';
+
+function eventToZone(lastEvent: Record<string, unknown>, player: number): string | null {
+  if (lastEvent.CardPlayed && typeof lastEvent.CardPlayed === 'object') {
+    const cp = lastEvent.CardPlayed as Record<string, unknown>;
+    const target = cp.target;
+    if (target && typeof target === 'object') {
+      const t = target as Record<string, { index?: number; player?: number }>;
+      if ('Foundation' in t) return `foundation:${t.Foundation?.index ?? 0}`;
+      if ('House' in t) return `house:${t.House?.index ?? 0}`;
+      if ('OpponentReserve' in t) return `opponentReserve:${t.OpponentReserve?.player ?? 0}`;
+      if ('OpponentWaste' in t) return `opponentWaste:${t.OpponentWaste?.player ?? 0}`;
+    }
+  }
+  if (lastEvent.Discarded && typeof lastEvent.Discarded === 'object') {
+    const d = lastEvent.Discarded as Record<string, unknown>;
+    const p = typeof d.player === 'number' ? d.player : player;
+    return `waste-${p}`;
+  }
+  return null;
+}
 
 export function Match() {
   const { id } = useParams<{ id: string }>();
   const matchId = id || null;
-  const { matchState, guestId, events, connected, tonjTrigger, send } = useMatchSocket(matchId);
+  const animationTriggerRef = useRef<((card: CardType, toZone: string) => void) | null>(null);
+  const onBeforeStateUpdate = useCallback(
+    (_prev: unknown, next: unknown, guestIdVal: string | null) => {
+      const n = next as { last_event?: unknown; players?: { id: string }[] };
+      const le = n?.last_event;
+      if (!le || typeof le !== 'object') return;
+      const ev = le as Record<string, unknown>;
+      const myIndex = n.players?.findIndex((p) => p.id === guestIdVal) ?? 0;
+      if (myIndex < 0) return;
+      let player = 0;
+      let card: CardType | null = null;
+      if (ev.CardPlayed && typeof ev.CardPlayed === 'object') {
+        const cp = ev.CardPlayed as Record<string, unknown>;
+        player = (cp.player as number) ?? 0;
+        card = (cp.card as CardType) ?? null;
+      } else if (ev.Discarded && typeof ev.Discarded === 'object') {
+        const d = ev.Discarded as Record<string, unknown>;
+        player = (d.player as number) ?? 0;
+        card = (d.card as CardType) ?? null;
+      }
+      if (!card || player === myIndex) return;
+      const toZone = eventToZone(ev, player);
+      if (toZone) animationTriggerRef?.current?.(card, toZone);
+    },
+    [],
+  );
+  const { matchState, guestId, events, connected, tonjTrigger, send } = useMatchSocket(matchId, {
+    onBeforeStateUpdate,
+  });
   const [showTonj, setShowTonj] = useState(false);
   const eventsRef = useRef<HTMLPreElement>(null);
   const prevEventsLen = useRef(0);
@@ -74,6 +123,7 @@ export function Match() {
           myIndex={validIndex}
           connected={connected}
           onMove={handleMove}
+          animationTriggerRef={animationTriggerRef}
         />
       ) : (
         <div className="rounded-xl table p-8 text-center text-slate-300">

@@ -5,8 +5,19 @@ export interface WsMessage {
   payload: unknown;
 }
 
-export function useMatchSocket(matchId: string | null) {
+export type OnBeforeStateUpdate = (
+  prevState: unknown,
+  nextState: unknown,
+  guestId: string | null,
+) => void;
+
+export function useMatchSocket(
+  matchId: string | null,
+  options?: { onBeforeStateUpdate?: OnBeforeStateUpdate },
+) {
   const [matchState, setMatchState] = useState<unknown>(null);
+  const stateRef = useRef<unknown>(null);
+  stateRef.current = matchState;
   const [guestId, setGuestId] = useState<string | null>(null);
   const [events, setEvents] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
@@ -65,7 +76,22 @@ export function useMatchSocket(matchId: string | null) {
           const msg: WsMessage = JSON.parse(evt.data);
           log(`[ws] recv kind=${msg.kind}`);
           console.log('[WS RECV]', msg.kind, msg.payload);
-          if (msg.kind === 'match_state') setMatchState(msg.payload);
+          if (msg.kind === 'match_state') {
+            const next = msg.payload;
+            options?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
+            setMatchState(next);
+          }
+          if (msg.kind === 'match_update' && msg.payload && typeof msg.payload === 'object') {
+            const p = msg.payload as { state?: unknown; event?: unknown };
+            const next = p.state;
+            if (next != null) {
+              options?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
+              setMatchState(next);
+            }
+            if (p.event && typeof p.event === 'object' && 'Tonj' in (p.event as object)) {
+              setTonjTrigger((t) => t + 1);
+            }
+          }
           if (msg.kind === 'match_event' && msg.payload && typeof msg.payload === 'object' && 'Tonj' in msg.payload) {
             setTonjTrigger((t) => t + 1);
           }

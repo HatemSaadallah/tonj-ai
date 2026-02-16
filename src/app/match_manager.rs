@@ -180,6 +180,8 @@ impl MatchManager {
                 });
             let mut players = doc.players.clone();
             let mode = doc.mode.clone();
+            let mut recent_fingerprints: std::collections::VecDeque<String> =
+                std::collections::VecDeque::with_capacity(8);
 
             // Helper: broadcast state, save to DB, and schedule the turn timer.
             macro_rules! broadcast_and_schedule {
@@ -192,13 +194,15 @@ impl MatchManager {
                             .as_millis() as u64;
                         state.turn_deadline_ms = Some(now + AI_TURN_DELAY_MS);
                     }
-                    let _ = events.send(snapshot_message(&state));
-                    if let Some(event) = &state.last_event {
-                        let _ = events.send(WsServerMessage {
-                            kind: "match_event".to_string(),
-                            payload: serde_json::to_value(event).unwrap_or(json!({})),
-                        });
-                    }
+                    // Send state and event together so they always arrive in order (avoids broadcast lag reordering)
+                    let event_payload = state.last_event.as_ref().and_then(|e| serde_json::to_value(e).ok());
+                    let _ = events.send(WsServerMessage {
+                        kind: "match_update".to_string(),
+                        payload: json!({
+                            "state": serde_json::to_value(&state).unwrap_or(json!({})),
+                            "event": event_payload,
+                        }),
+                    });
                     let _ = repo.save_match(&MatchDocument {
                         _id: match_id.clone(),
                         status: if players.len() == 2 { "active".to_string() } else { doc.status.clone() },
@@ -263,9 +267,8 @@ impl MatchManager {
                         let legal = state.legal_moves(player);
                         tracing::info!(match_id = %match_id, player = player, legal_count = legal.len(), "turn timer expired, auto-playing");
                         if legal.is_empty() {
-                            // No legal moves at all — pass the turn (end_turn via discard path isn't possible,
-                            // so just skip; the game rules should never reach here).
-                            tracing::warn!(match_id = %match_id, "timer: zero legal moves, skipping");
+                            // Drawing and discarding should always be available; if empty, log and skip
+                            tracing::warn!(match_id = %match_id, "timer: zero legal moves (unexpected), skipping");
                             continue;
                         }
                         let mv = pick_ai_move(&state, player, doc.ai_profile.as_deref().unwrap_or(""))
@@ -275,6 +278,46 @@ impl MatchManager {
                         if let Err(e) = state.apply_move(player, mv.clone()) {
                             tracing::warn!(match_id = %match_id, error = ?e, mv = ?mv, "auto-play apply_move FAILED");
                             continue;
+                        }
+                        // State cycle detection: only when turn did NOT end (e.g. DiscardToWaste ends turn—
+                        // we must not run cycle logic then, or force_end_turn would give the turn back to the AI)
+                        let turn_ended = state.turn_player != player;
+                        if turn_ended {
+                            recent_fingerprints.clear();
+                        }
+                        let fp = state.loop_fingerprint();
+                        if !turn_ended && recent_fingerprints.contains(&fp) {
+                            tracing::info!(match_id = %match_id, "state cycle detected, trying meaningful move");
+                            let legal_now = state.legal_moves(player);
+                            if let Some(meaningful) = pick_meaningful_move(&legal_now, &state, player) {
+                                if state.apply_move(player, meaningful.clone()).is_ok() {
+                                    tracing::info!(match_id = %match_id, mv = ?meaningful, "cycle break: applied meaningful move");
+                                    recent_fingerprints.push_back(state.loop_fingerprint());
+                                    if recent_fingerprints.len() > 6 {
+                                        recent_fingerprints.pop_front();
+                                    }
+                                    broadcast_and_schedule!();
+                                    continue;
+                                }
+                            }
+                            // Turn ends only on DiscardToWaste or Tonj. Prefer discard when we have a staged card.
+                            if state.players[player].staged_hand.is_some() {
+                                if let Some(discard) = legal_now.iter().find(|m| matches!(m, Move::DiscardToWaste { .. })) {
+                                    let _ = state.apply_move(player, discard.clone());
+                                    tracing::info!(match_id = %match_id, "cycle break: discard staged card (turn ends)");
+                                }
+                            } else {
+                                // Sole exception: hand+waste empty, only house moves — must end to prevent infinite loop
+                                tracing::info!(match_id = %match_id, "cycle break: no draw/discard possible, passing turn");
+                                state.force_end_turn();
+                            }
+                            recent_fingerprints.clear();
+                            broadcast_and_schedule!();
+                            continue;
+                        }
+                        recent_fingerprints.push_back(fp);
+                        if recent_fingerprints.len() > 6 {
+                            recent_fingerprints.pop_front();
                         }
                         broadcast_and_schedule!();
                     }
@@ -324,8 +367,12 @@ impl MatchManager {
                             legal_moves = ?legal,
                             "legal moves before apply"
                         );
+                        let prev_turn = state.turn_player;
                         match state.apply_move(player, mv.clone()) {
                             Ok(()) => {
+                                if state.turn_player != prev_turn {
+                                    recent_fingerprints.clear();
+                                }
                                 tracing::info!(match_id = %match_id, "apply_move OK");
                             }
                             Err(e) => {
@@ -362,19 +409,30 @@ fn schedule_turn_timer(tx: mpsc::Sender<MatchCommand>, deadline_ms: u64) {
 
 /// Pick a legal move for auto-play.
 /// Uses Python AI service when AI_SERVICE_URL is set, else heuristic fallback.
+/// Overrides house-only moves with Draw when available to prevent infinite loops.
 async fn pick_ai_move(state: &GameState, player: usize, ai_profile: &str) -> Option<Move> {
     let legal = state.legal_moves(player);
     if legal.is_empty() {
         return None;
     }
 
-    if let Ok(url) = env::var("AI_SERVICE_URL") {
-        if let Some(mv) = call_python_ai(&url, state, player, ai_profile, &legal).await {
-            return Some(mv);
+    let has_foundation = legal.iter().any(|m| matches!(m, Move::Play { target: ZoneTarget::Foundation { .. }, .. }));
+
+    let mut mv = if let Ok(url) = env::var("AI_SERVICE_URL") {
+        call_python_ai(&url, state, player, ai_profile, &legal).await
+            .or_else(|| pick_auto_move(state, player))
+    } else {
+        pick_auto_move(state, player)
+    }?;
+
+    // Override: when a foundation play exists, always prefer it (avoids Tonj - opponent stealing turn)
+    if has_foundation && !matches!(mv, Move::Play { target: ZoneTarget::Foundation { .. }, .. }) {
+        if let Some(foundation_mv) = legal.iter().find(|m| matches!(m, Move::Play { target: ZoneTarget::Foundation { .. }, .. })) {
+            mv = foundation_mv.clone();
         }
     }
 
-    pick_auto_move(state, player)
+    Some(mv)
 }
 
 async fn call_python_ai(
@@ -412,6 +470,65 @@ async fn call_python_ai(
     legal.get(idx).cloned()
 }
 
+/// Pick a move that makes progress (reserve, draw, foundation, discard) — avoids house-to-house.
+/// Used when we detect a state cycle to break out without ending the turn.
+fn pick_meaningful_move(legal: &[Move], state: &GameState, player: usize) -> Option<Move> {
+    if legal.is_empty() {
+        return None;
+    }
+    let reserve_top = state.players[player].reserve.last().copied();
+    let is_reserve = |mv: &Move| -> bool {
+        if let Move::Play { card, .. } = mv {
+            reserve_top.map_or(false, |rt| *card == rt)
+        } else {
+            false
+        }
+    };
+    let is_foundation = |mv: &Move| -> bool {
+        matches!(mv, Move::Play { target: ZoneTarget::Foundation { .. }, .. })
+    };
+    let is_house = |mv: &Move| -> bool {
+        matches!(mv, Move::Play { target: ZoneTarget::House { .. }, .. })
+    };
+
+    // 1. Reserve → foundation
+    if let Some(mv) = legal.iter().find(|m| is_reserve(m) && is_foundation(m)) {
+        return Some((*mv).clone());
+    }
+    // 2. Any → foundation
+    if let Some(mv) = legal.iter().find(|m| is_foundation(m)) {
+        return Some((*mv).clone());
+    }
+    // 3. Reserve → any (not house)
+    if let Some(mv) = legal.iter().find(|m| is_reserve(m) && !is_house(m)) {
+        return Some((*mv).clone());
+    }
+    // 4. Draw from hand (flip and use from hand pile)
+    if let Some(mv) = legal.iter().find(|m| matches!(m, Move::DrawFromHand)) {
+        return Some((*mv).clone());
+    }
+    // 5. Discard to waste
+    if let Some(mv) = legal.iter().find(|m| matches!(m, Move::DiscardToWaste { .. })) {
+        return Some((*mv).clone());
+    }
+    // 6. Reserve → house (still progress: using reserve)
+    if let Some(mv) = legal.iter().find(|m| is_reserve(m)) {
+        return Some((*mv).clone());
+    }
+    // 7. Staged hand → any (play the drawn card; must not leave it unplayed or force_end_turn would leave staged card)
+    let staged = state.players[player].staged_hand;
+    if let Some(mv) = legal.iter().find(|m| {
+        if let Move::Play { card, .. } = m {
+            staged == Some(*card)
+        } else {
+            false
+        }
+    }) {
+        return Some((*mv).clone());
+    }
+    None
+}
+
 /// Pick a legal move for auto-play when the turn timer expires.
 /// Priority: reserve→foundation, any→foundation, reserve→any, any play, draw, discard.
 fn pick_auto_move(state: &GameState, player: usize) -> Option<Move> {
@@ -443,7 +560,7 @@ fn pick_auto_move(state: &GameState, player: usize) -> Option<Move> {
     if let Some(mv) = moves.iter().find(|m| is_reserve(m)) {
         return Some(mv.clone());
     }
-    // 4. Any play move
+    // 4. Any play move (includes house consolidation to free slots)
     if let Some(mv) = moves.iter().find(|m| matches!(m, Move::Play { .. })) {
         return Some(mv.clone());
     }
