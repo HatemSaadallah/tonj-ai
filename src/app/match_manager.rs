@@ -1,5 +1,3 @@
-use crate::ai::bots::AiProfile;
-use crate::ai::nn_bot;
 use crate::app::state::WsServerMessage;
 use crate::domain::rules::{GameState, GameStatus, Move, RulesConfig, ZoneTarget};
 use crate::infra::db::MongoRepo;
@@ -9,10 +7,12 @@ use rand::distributions::Alphanumeric;
 use rand::{thread_rng, Rng};
 use serde_json::json;
 use std::collections::HashMap;
-use std::fs;
+use std::env;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{broadcast, mpsc, RwLock};
+
+static HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
 const AI_TURN_DELAY_MS: u64 = 3000;
 
@@ -360,28 +360,56 @@ fn schedule_turn_timer(tx: mpsc::Sender<MatchCommand>, deadline_ms: u64) {
     });
 }
 
-/// Lazily loaded NnBot, shared across matches. None if model not found or load failed.
-static NN_BOT: OnceLock<Option<nn_bot::NnBot>> = OnceLock::new();
-
-fn ensure_nn_bot_loaded() -> Option<&'static nn_bot::NnBot> {
-    let path = std::path::Path::new("assets/models/tonj_policy.safetensors");
-    NN_BOT.get_or_init(|| nn_bot::load_nn_bot(path).ok().flatten()).as_ref()
-}
-
-/// Pick a legal move for auto-play. Uses NnBot when ai_profile is nn_*, else heuristic.
+/// Pick a legal move for auto-play.
+/// Uses Python AI service when AI_SERVICE_URL is set, else heuristic fallback.
 async fn pick_ai_move(state: &GameState, player: usize, ai_profile: &str) -> Option<Move> {
-    if ai_profile.starts_with("nn_") {
-        if let Some(bot) = ensure_nn_bot_loaded() {
-            let temp = if ai_profile == "nn_hard" { 0.1 } else { 0.5 };
-            let state_clone = state.clone();
-            let bot = bot.clone().with_temperature(temp);
-            return tokio::task::spawn_blocking(move || bot.select_move(&state_clone, player))
-                .await
-                .ok()
-                .flatten();
+    let legal = state.legal_moves(player);
+    if legal.is_empty() {
+        return None;
+    }
+
+    if let Ok(url) = env::var("AI_SERVICE_URL") {
+        if let Some(mv) = call_python_ai(&url, state, player, ai_profile, &legal).await {
+            return Some(mv);
         }
     }
-    Some(pick_auto_move(state, player)?)
+
+    pick_auto_move(state, player)
+}
+
+async fn call_python_ai(
+    base_url: &str,
+    state: &GameState,
+    player: usize,
+    ai_profile: &str,
+    legal: &[Move],
+) -> Option<Move> {
+    let client = HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .expect("reqwest client")
+    });
+    let url = format!("{}/move", base_url.trim_end_matches('/'));
+    let body = serde_json::json!({
+        "state": state,
+        "player": player,
+        "ai_profile": ai_profile,
+        "legal_moves": legal,
+    });
+    let res = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .ok()?;
+    if !res.status().is_success() {
+        tracing::warn!(status = %res.status(), "Python AI service error");
+        return None;
+    }
+    let body: serde_json::Value = res.json().await.ok()?;
+    let idx = body.get("move_index")?.as_u64()? as usize;
+    legal.get(idx).cloned()
 }
 
 /// Pick a legal move for auto-play when the turn timer expires.
@@ -444,12 +472,6 @@ fn random_code() -> String {
         .take(6)
         .map(char::from)
         .collect()
-}
-
-fn load_profile(name: &str) -> anyhow::Result<AiProfile> {
-    let data = fs::read_to_string(format!("assets/ai_profiles/{name}.json"))?;
-    let profile = serde_json::from_str::<AiProfile>(&data)?;
-    Ok(profile)
 }
 
 fn random_ai_name() -> &'static str {

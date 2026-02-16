@@ -3,21 +3,10 @@ name = "tonj"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-
-[[bin]]
-name = "train"
-path = "src/bin/train.rs"
-
-[[bin]]
-name = "generate_games"
-path = "src/bin/generate_games.rs"
+default-run = "tonj"
 
 [dependencies]
 anyhow = "1"
-candle-core = "0.8"
-candle-nn = "0.8"
-clap = { version = "4", features = ["derive"] }
-rayon = "1.10"
 async-trait = "0.1"
 argon2 = "0.5"
 axum = { version = "0.7", features = ["macros", "ws", "json"] }
@@ -28,6 +17,7 @@ futures = "0.3"
 http = "1"
 mongodb = { version = "2.8", features = ["tokio-runtime"] }
 rand = "0.8"
+reqwest = { version = "0.12", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"

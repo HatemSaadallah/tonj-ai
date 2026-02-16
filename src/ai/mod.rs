@@ -1,5 +1,2 @@
-pub mod bots;
-pub mod encoding;
-pub mod model;
-pub mod nn_bot;
-pub mod training;
+//! AI is implemented in Python (ai-service).
+//! The Rust backend delegates AI moves via HTTP to the Python service.
