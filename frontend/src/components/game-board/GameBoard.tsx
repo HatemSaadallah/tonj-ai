@@ -124,7 +124,7 @@ export function GameBoard({ state, myIndex, connected, onMove, animationTriggerR
         />
 
         {/* Center: houses + foundations */}
-        <CenterArea state={state} {...sharedProps} />
+        <CenterArea state={state} flyingCards={flyingCards} cardEq={cardEq} {...sharedProps} />
 
         {/* My area */}
         <PlayerArea

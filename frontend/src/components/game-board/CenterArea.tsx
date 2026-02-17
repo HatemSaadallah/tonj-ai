@@ -3,9 +3,13 @@ import type { DragEvent } from 'react';
 import type { Card as CardType, GameState } from '../../game-types';
 import { Card } from '../Card';
 import type { DropZone } from './types';
+import type { FlyingCard } from './types';
+import { cardEq as defaultCardEq } from './moveHelpers';
 
 interface CenterAreaProps {
   state: GameState;
+  flyingCards?: FlyingCard[];
+  cardEq?: (a: CardType, b: CardType) => boolean;
   hiddenByAnimation?: (card: CardType) => boolean;
   isTonjCard?: (card: CardType) => boolean;
   renderDraggableCard: (
@@ -132,14 +136,28 @@ export function CenterArea(props: CenterAreaProps) {
           {state.foundations?.slice(0, 8).map((f, i) => {
             const zone: DropZone = `foundation:${i}`;
             const topCard = f?.cards?.length ? f.cards[f.cards.length - 1] : null;
+            const eq = props.cardEq ?? defaultCardEq;
+            const isTopFlyingToHere =
+              topCard &&
+              props.flyingCards?.some(
+                (fc) => eq(fc.card, topCard) && fc.toZone === `foundation:${i}`,
+              );
+            const displayCard = isTopFlyingToHere && f.cards && f.cards.length >= 2
+              ? f.cards[f.cards.length - 2]
+              : topCard;
             return (
               <div
                 key={`f-${i}`}
                 className={`game-pile game-foundation ${zoneClass(zone)}`}
                 {...dropProps(zone, handleDragOver, handleDrop)}
               >
-                {topCard ? (
-                  <Card card={topCard} compact highlightError={props.isTonjCard?.(topCard)} hidden={props.hiddenByAnimation?.(topCard)} />
+                {displayCard ? (
+                  <Card
+                    card={displayCard}
+                    compact
+                    highlightError={props.isTonjCard?.(displayCard)}
+                    hidden={!isTopFlyingToHere && (props.hiddenByAnimation?.(displayCard) ?? false)}
+                  />
                 ) : (
                   <div className="game-pile-empty game-foundation-empty">
                     <span>A</span>
