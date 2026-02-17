@@ -5,6 +5,8 @@ services:
   mongodb:
     image: mongo:7
     restart: always
+    ports:
+      - "127.0.0.1:27017:27017"  # localhost only; use SSH tunnel for remote access
     volumes:
       - mongo_data:/data/db
 

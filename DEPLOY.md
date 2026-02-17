@@ -180,6 +180,26 @@ Then rebuild: `docker compose -f docker-compose.prod.yml up -d --build`
 
 ---
 
+## Connect to MongoDB from local
+
+To use MongoDB Compass, `mongosh`, or other clients against the production DB:
+
+1. **Create an SSH tunnel** (leave this terminal open):
+   ```bash
+   ssh -L 27017:localhost:27017 -i tonj-key.pem ubuntu@<EC2_IP>
+   ```
+
+2. **Point your local client at** `mongodb://localhost:27017` with database `tonj`.
+
+3. **Restart containers** if you changed `docker-compose.prod.yml` (port mapping):
+   ```bash
+   ./scripts/deploy-to-ec2.sh <EC2_IP>
+   ```
+
+MongoDB is only bound to `127.0.0.1` on the server, so you must use the SSH tunnel.
+
+---
+
 ## Production `.env`
 
 Create `.env` from `.env.example` and set:
