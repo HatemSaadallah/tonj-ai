@@ -71,27 +71,19 @@ export function useCardInteraction(
     onClick: () => handleZoneClick(zone),
   });
 
-  /** Waste pile: accepts both opponent loading AND own discard */
+  /** Waste pile: own waste = discard, opponent waste = Play to OpponentWaste */
   const wasteDropProps = (
     playerIdx: number,
     handleDragOver: (zone: DropZone, e: DragEvent<HTMLDivElement>) => void,
     handleDrop: (zone: DropZone, e: DragEvent<HTMLDivElement>) => void,
   ) => {
-    const oppWasteZone: DropZone = `opponentWaste:${playerIdx}`;
+    const isMyWaste = state.turn_player === playerIdx;
+    const zone: DropZone = isMyWaste ? 'waste' : (`opponentWaste:${playerIdx}` as DropZone);
     return {
       'data-zone': `waste-${playerIdx}`,
-      onDragOver: (e: DragEvent<HTMLDivElement>) => {
-        handleDragOver('waste', e);
-        handleDragOver(oppWasteZone, e);
-      },
-      onDrop: (e: DragEvent<HTMLDivElement>) => {
-        handleDrop('waste', e);
-        handleDrop(oppWasteZone, e);
-      },
-      onClick: () => {
-        handleZoneClick('waste');
-        handleZoneClick(oppWasteZone);
-      },
+      onDragOver: (e: DragEvent<HTMLDivElement>) => handleDragOver(zone, e),
+      onDrop: (e: DragEvent<HTMLDivElement>) => handleDrop(zone, e),
+      onClick: () => handleZoneClick(zone),
     };
   };
 
