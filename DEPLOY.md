@@ -26,13 +26,13 @@ Enter your Access Key ID and Secret Access Key when prompted. Use `us-east-1` (o
 ```bash
 export AWS_PROFILE=your-aws-profile
 ./scripts/setup-security-group.sh   # one-time: creates key + security group
-./scripts/launch-ec2.sh             # launches t3.micro
+./scripts/launch-ec2.sh             # launches t3.small (30GB disk)
 ```
 
 **Option B: Manual in AWS Console**
 
 - **AMI:** Ubuntu 22.04
-- **Instance type:** `t3.micro` (free tier) or `t3.small` for more headroom
+- **Instance type:** `t3.small` (default) or `t3.medium` for heavy builds
 - **Storage:** 8–20 GB
 - **Security group:** allow inbound:
   - SSH (22) from your IP
@@ -43,8 +43,13 @@ export AWS_PROFILE=your-aws-profile
 ### 2. Connect and install Docker
 
 ```bash
-ssh -i your-key.pem ubuntu@<ec2-public-ip>
+ssh -i tonj-key.pem ubuntu@<ec2-public-ip>
 ```
+
+**If SSH hangs** (connection established but no shell):
+- Instance may be overloaded during Docker build. Wait 2–5 min or reboot: `aws ec2 reboot-instances --instance-ids <id>`
+- Force IPv4: `ssh -4 -i tonj-key.pem ubuntu@<ip>`
+- Skip login scripts: `ssh -t -i tonj-key.pem ubuntu@<ip> "bash --norc --noprofile"`
 
 ```bash
 # Update and install Docker

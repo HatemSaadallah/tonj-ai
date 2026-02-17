@@ -12,18 +12,25 @@ AMI=$(aws ec2 describe-images \
   --output text \
   --region $REGION)
 
-# t3.micro = x86, free tier eligible, ~$8/mo
-# t3.small = more headroom for Docker build
-INSTANCE_TYPE=${INSTANCE_TYPE:-t3.micro}
+# t3.micro = 1 vCPU, 1GB - too small for Docker + PyTorch + MongoDB
+# t3.small = 2 vCPU, 2GB - minimal viable for Tonj (~$17/mo)
+INSTANCE_TYPE=${INSTANCE_TYPE:-t3.small}
 
-echo "Launching $INSTANCE_TYPE in $REGION (AMI: $AMI)..."
+SG_ID=$(aws ec2 describe-security-groups --filters Name=group-name,Values=tonj-sg --query 'SecurityGroups[0].GroupId' --output text --region $REGION 2>/dev/null || true)
+if [ -z "$SG_ID" ] || [ "$SG_ID" == "None" ]; then
+  echo "Run setup-security-group.sh first to create tonj-sg"
+  exit 1
+fi
+
+echo "Launching $INSTANCE_TYPE in $REGION (AMI: $AMI, SG: $SG_ID)..."
 
 INSTANCE_ID=$(aws ec2 run-instances \
   --image-id $AMI \
   --instance-type $INSTANCE_TYPE \
   --key-name "tonj" \
-  --security-group-ids "tonj-sg" \
+  --security-group-ids "$SG_ID" \
   --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=tonj}]' \
+  --block-device-mappings '[{"DeviceName":"/dev/sda1","Ebs":{"VolumeSize":30,"VolumeType":"gp3"}}]' \
   --region $REGION \
   --query 'Instances[0].InstanceId' \
   --output text)

@@ -153,7 +153,7 @@ function canLoadOpponentWaste(
 }
 
 export interface LegalMove {
-  type: 'draw' | 'play' | 'discard';
+  type: 'draw' | 'play' | 'discard' | 'flip_waste';
   card?: Card;
   target?: { type: 'foundation'; index: number } | { type: 'house'; index: number } | { type: 'opponentReserve' | 'opponentWaste'; player: number };
 }
