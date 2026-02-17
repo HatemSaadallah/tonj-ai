@@ -85,6 +85,25 @@ export function Match() {
       : 0;
   const validIndex = myIndex >= 0 ? myIndex : 0;
 
+  const [showGameEndModal, setShowGameEndModal] = useState(true);
+  const gameEndResult = (() => {
+    if (!isGameState(matchState) || matchState.status !== 'Finished') return null;
+    const le = matchState.last_event as Record<string, unknown> | null;
+    const ge = le?.GameEnd as { winner?: number } | undefined;
+    const winner = typeof ge?.winner === 'number' ? ge.winner : null;
+    if (winner == null) return null;
+    return { winner, iWon: winner === validIndex };
+  })();
+
+  useEffect(() => {
+    if (!gameEndResult || !showGameEndModal) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowGameEndModal(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [gameEndResult, showGameEndModal]);
+
   const lastAutoFlipRef = useRef<string>('');
 
   useEffect(() => {
@@ -132,6 +151,35 @@ export function Match() {
       >
         TONJ!
       </div>
+
+      {gameEndResult && showGameEndModal && (
+        <div
+          className="game-end-modal-backdrop"
+          onClick={() => setShowGameEndModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="game-end-title"
+        >
+          <div
+            className={`game-end-modal ${gameEndResult.iWon ? 'game-end-win' : 'game-end-lose'}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="game-end-title" className="text-2xl font-bold mb-2">
+              {gameEndResult.iWon ? 'Congratulations!' : 'Hard luck!'}
+            </h2>
+            <p className="text-slate-300 mb-4">
+              {gameEndResult.iWon ? 'You won this round.' : "You didn't win this time."}
+            </p>
+            <button
+              type="button"
+              className="game-btn bg-sky-600 px-4 py-2 rounded-lg"
+              onClick={() => setShowGameEndModal(false)}
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
 
       {isGameState(matchState) ? (
         <GameBoard
