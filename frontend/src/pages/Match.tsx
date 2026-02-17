@@ -16,7 +16,7 @@ function eventToZone(lastEvent: Record<string, unknown>, player: number): string
       if ('Foundation' in t) return `foundation:${t.Foundation?.index ?? 0}`;
       if ('House' in t) return `house:${t.House?.index ?? 0}`;
       if ('OpponentReserve' in t) return `opponentReserve:${t.OpponentReserve?.player ?? 0}`;
-      if ('OpponentWaste' in t) return `opponentWaste:${t.OpponentWaste?.player ?? 0}`;
+      if ('OpponentWaste' in t) return `waste-${t.OpponentWaste?.player ?? 0}`;
     }
   }
   if (lastEvent.Discarded && typeof lastEvent.Discarded === 'object') {
