@@ -455,7 +455,11 @@ impl GameState {
             }
             Move::Play { card, target } => {
                 let is_foundation = matches!(target, ZoneTarget::Foundation { .. });
-                let triggers_tonj = !is_foundation && self.has_foundation_play(player);
+                // Tonj only when the card we're playing could have gone to foundation (we played it elsewhere).
+                // Don't tonj for "other" foundation plays—e.g. playing reserve top reveals a fit underneath;
+                // the revealed card wasn't visible/playable when we made our move.
+                let card_could_go_to_foundation = (0..8).any(|i| self.can_play_to_foundation(card, i));
+                let triggers_tonj = !is_foundation && card_could_go_to_foundation;
                 self.play_card(player, card, target.clone())?;
                 self.last_event = Some(GameEvent::CardPlayed {
                     player,
