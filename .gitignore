@@ -19,7 +19,7 @@ frontend/dist/
 ai-service/data/
 ai-service/models/*.pt
 
-# AWS credentials - NEVER commit
+# AWS credentials - NEVER commit (exception: tonj-deploy-key.pem for EC2 deploy)
 .aws/
 *.pem
-tonj-key.pem
+!tonj-deploy-key.pem

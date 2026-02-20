@@ -9,9 +9,9 @@ KEY_NAME="tonj"
 
 # Create key pair (save .pem - you need it to SSH)
 if ! aws ec2 describe-key-pairs --key-names $KEY_NAME --region $REGION 2>/dev/null; then
-  aws ec2 create-key-pair --key-name $KEY_NAME --query 'KeyMaterial' --output text --region $REGION > tonj-key.pem
-  chmod 400 tonj-key.pem
-  echo "Saved tonj-key.pem - keep it safe!"
+  aws ec2 create-key-pair --key-name $KEY_NAME --query 'KeyMaterial' --output text --region $REGION > tonj-deploy-key.pem
+  chmod 400 tonj-deploy-key.pem
+  echo "Saved tonj-deploy-key.pem - keep it safe!"
 else
   echo "Key $KEY_NAME already exists - use your existing .pem"
 fi

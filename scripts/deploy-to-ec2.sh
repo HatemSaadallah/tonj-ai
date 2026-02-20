@@ -1,12 +1,12 @@
 #!/bin/bash
 # Deploy Tonj to EC2 via rsync + SSH
 # Usage: ./scripts/deploy-to-ec2.sh <ec2-ip>
-# Requires: tonj-key.pem in project root
+# Requires: tonj-deploy-key.pem in project root
 
 set -e
 
 EC2_IP=${1:?Usage: $0 <ec2-ip>}
-KEY="${KEY:-./tonj-key.pem}"
+KEY="${KEY:-./tonj-deploy-key.pem}"
 
 if [ ! -f "$KEY" ]; then
   echo "Key not found: $KEY"

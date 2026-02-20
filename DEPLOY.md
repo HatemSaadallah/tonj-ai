@@ -43,13 +43,13 @@ export AWS_PROFILE=your-aws-profile
 ### 2. Connect and install Docker
 
 ```bash
-ssh -i tonj-key.pem ubuntu@<ec2-public-ip>
+ssh -i tonj-deploy-key.pem ubuntu@<ec2-public-ip>
 ```
 
 **If SSH hangs** (connection established but no shell):
 - Instance may be overloaded during Docker build. Wait 2–5 min or reboot: `aws ec2 reboot-instances --instance-ids <id>`
-- Force IPv4: `ssh -4 -i tonj-key.pem ubuntu@<ip>`
-- Skip login scripts: `ssh -t -i tonj-key.pem ubuntu@<ip> "bash --norc --noprofile"`
+- Force IPv4: `ssh -4 -i tonj-deploy-key.pem ubuntu@<ip>`
+- Skip login scripts: `ssh -t -i tonj-deploy-key.pem ubuntu@<ip> "bash --norc --noprofile"`
 
 ```bash
 # Update and install Docker
@@ -186,7 +186,7 @@ To use MongoDB Compass, `mongosh`, or other clients against the production DB:
 
 1. **Create an SSH tunnel** (leave this terminal open):
    ```bash
-   ssh -L 27017:localhost:27017 -i tonj-key.pem ubuntu@<EC2_IP>
+   ssh -L 27017:localhost:27017 -i tonj-deploy-key.pem ubuntu@<EC2_IP>
    ```
 
 2. **Point your local client at** `mongodb://localhost:27017` with database `tonj`.
