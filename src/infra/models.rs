@@ -5,7 +5,10 @@ use serde::{Deserialize, Serialize};
 pub struct User {
     pub _id: String,
     pub email: String,
-    pub password_hash: String,
+    #[serde(default)]
+    pub password_hash: Option<String>,
+    #[serde(default)]
+    pub google_id: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 

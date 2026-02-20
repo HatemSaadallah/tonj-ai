@@ -32,6 +32,9 @@ pub struct AppConfig {
     pub mongo_db: String,
     pub cookie_secret: String,
     pub cookie_secure: bool,
+    pub google_client_id: Option<String>,
+    pub google_client_secret: Option<String>,
+    pub base_url: String,
 }
 
 impl AppConfig {
@@ -47,6 +50,9 @@ impl AppConfig {
                 .unwrap_or_else(|_| "false".to_string())
                 .parse()
                 .unwrap_or(false),
+            google_client_id: env::var("GOOGLE_CLIENT_ID").ok(),
+            google_client_secret: env::var("GOOGLE_CLIENT_SECRET").ok(),
+            base_url: env::var("BASE_URL").unwrap_or_else(|_| "http://localhost:3000".to_string()),
         })
     }
 }

@@ -1,14 +1,16 @@
 use crate::app::state::{AppState, AuthRequest, UserId};
 use crate::infra::db::{parse_session_cookie, session_cookie_value};
 use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use chrono::Utc;
 use rand::thread_rng;
+use serde::Deserialize;
 use serde_json::json;
+use url::Url;
 
 pub async fn register(
     State(state): State<AppState>,
@@ -78,8 +80,10 @@ pub async fn login(
         return Err(StatusCode::UNAUTHORIZED);
     };
 
-    let parsed = PasswordHash::new(&user.password_hash)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let Some(ref hash) = user.password_hash else {
+        return Err(StatusCode::UNAUTHORIZED); // Google user, cannot login with password
+    };
+    let parsed = PasswordHash::new(hash).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     if Argon2::default()
         .verify_password(payload.password.as_bytes(), &parsed)
         .is_err()
@@ -140,28 +144,174 @@ pub async fn me(
     Ok(Json(json!({ "user_id": session.user_id })).into_response())
 }
 
+pub async fn google_redirect(State(state): State<AppState>) -> Result<Response, StatusCode> {
+    let (Some(client_id), Some(_client_secret)) = (
+        &state.config.google_client_id,
+        &state.config.google_client_secret,
+    ) else {
+        return Err(StatusCode::BAD_REQUEST); // Google OAuth not configured
+    };
+
+    let base_url = state.config.base_url.trim_end_matches('/');
+    let redirect_uri = format!("{}/api/auth/google/callback", base_url);
+    let auth_url = Url::parse_with_params(
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        &[
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", &redirect_uri),
+            ("response_type", "code"),
+            ("scope", "openid email profile"),
+            ("access_type", "offline"),
+            ("prompt", "consent"),
+        ],
+    )
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Redirect::temporary(auth_url.as_str()).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct GoogleCallbackQuery {
+    code: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GoogleTokenResponse {
+    access_token: String,
+}
+
+#[derive(Deserialize)]
+struct GoogleUserInfo {
+    sub: String,
+    email: String,
+}
+
+pub async fn google_callback(
+    State(state): State<AppState>,
+    Query(query): Query<GoogleCallbackQuery>,
+) -> Result<Response, StatusCode> {
+    if let Some(err) = &query.error {
+        tracing::warn!("Google OAuth error: {}", err);
+        return Ok(Redirect::to("/login").into_response());
+    }
+
+    let Some(code) = &query.code else {
+        return Ok(Redirect::to("/login").into_response());
+    };
+
+    let (Some(client_id), Some(client_secret)) = (
+        &state.config.google_client_id,
+        &state.config.google_client_secret,
+    ) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+
+    let base_url = state.config.base_url.trim_end_matches('/');
+    let redirect_uri = format!("{}/api/auth/google/callback", base_url);
+
+    let client = reqwest::Client::new();
+    let token_res: GoogleTokenResponse = client
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("code", code.as_str()),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("redirect_uri", &redirect_uri),
+            ("grant_type", "authorization_code"),
+        ])
+        .send()
+        .await
+        .map_err(|e| {
+            tracing::error!("Google token exchange failed: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?
+        .json()
+        .await
+        .map_err(|e| {
+            tracing::error!("Google token parse failed: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    let user_info: GoogleUserInfo = client
+        .get("https://www.googleapis.com/oauth2/v3/userinfo")
+        .bearer_auth(&token_res.access_token)
+        .send()
+        .await
+        .map_err(|e| {
+            tracing::error!("Google userinfo fetch failed: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?
+        .json()
+        .await
+        .map_err(|e| {
+            tracing::error!("Google userinfo parse failed: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    let user = state
+        .db
+        .create_or_update_google_user(&user_info.sub, &user_info.email)
+        .await
+        .map_err(|e| {
+            tracing::error!("Google user create failed: {}", e);
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+
+    let session = state
+        .db
+        .create_session(user._id.clone())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    let mut jar = CookieJar::new();
+    let cookie = build_session_cookie(&state, &session._id);
+    jar = jar.add(cookie);
+
+    Ok((jar, Redirect::to("/")).into_response())
+}
+
 pub async fn ensure_guest(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     jar: CookieJar,
     mut req: Request,
     next: axum::middleware::Next,
 ) -> Result<Response, StatusCode> {
-    let guest_id = jar
-        .get("tonj_guest")
-        .map(|cookie| cookie.value().to_string())
-        .or_else(|| {
-            req.headers()
-                .get("x-guest-id")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.to_string())
-        })
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    // Prefer logged-in session over guest
+    let user_id = if let Some(session_id) = jar
+        .get("tonj_session")
+        .and_then(|c| parse_session_cookie(c.value()))
+    {
+        if let Ok(Some(session)) = state.db.get_session(&session_id).await {
+            if session.expires_at >= Utc::now() {
+                Some(session.user_id)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let user_id = user_id.unwrap_or_else(|| {
+        jar.get("tonj_guest")
+            .map(|c| c.value().to_string())
+            .or_else(|| {
+                req.headers()
+                    .get("x-guest-id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+    });
 
     req.headers_mut().insert(
         header::HeaderName::from_static("x-user-id"),
-        HeaderValue::from_str(&guest_id).unwrap(),
+        HeaderValue::from_str(&user_id).unwrap(),
     );
-    req.extensions_mut().insert(UserId(guest_id));
+    req.extensions_mut().insert(UserId(user_id));
     Ok(next.run(req).await)
 }
 

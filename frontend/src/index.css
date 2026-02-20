@@ -314,6 +314,25 @@ select, input { color: #f8fafc; background: #0f172a; }
 .text-red-600 { color: #dc2626; }
 .text-slate-800 { color: #1e293b; }
 
+/* Login page */
+.login-google-btn {
+  padding: 0.75rem 1.25rem;
+  border-radius: 8px;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  background: #fff;
+  color: #1f2937;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  transition: transform 0.1s, box-shadow 0.15s, background 0.15s;
+  text-decoration: none;
+  display: inline-flex;
+}
+.login-google-btn:hover {
+  background: #f8fafc;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  transform: translateY(-1px);
+}
+
 /* House stack */
 .house-stack {
   position: relative;

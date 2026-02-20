@@ -35,7 +35,8 @@ impl MongoRepo {
         let user = User {
             _id: Uuid::new_v4().to_string(),
             email: email.to_lowercase(),
-            password_hash: password_hash.to_string(),
+            password_hash: Some(password_hash.to_string()),
+            google_id: None,
             created_at: Utc::now(),
         };
         self.users.insert_one(&user, None).await?;
@@ -47,6 +48,48 @@ impl MongoRepo {
             .users
             .find_one(doc! { "email": email.to_lowercase() }, None)
             .await?;
+        Ok(user)
+    }
+
+    pub async fn find_user_by_google_id(&self, google_id: &str) -> anyhow::Result<Option<User>> {
+        let user = self
+            .users
+            .find_one(doc! { "google_id": google_id }, None)
+            .await?;
+        Ok(user)
+    }
+
+    /// Create or link a user by Google ID. If email exists, link google_id; else create new user.
+    pub async fn create_or_update_google_user(
+        &self,
+        google_id: &str,
+        email: &str,
+    ) -> anyhow::Result<User> {
+        let email_lower = email.to_lowercase();
+        if let Some(mut user) = self.find_user_by_email(&email_lower).await? {
+            if user.google_id.is_none() {
+                self.users
+                    .update_one(
+                        doc! { "_id": &user._id },
+                        doc! { "$set": { "google_id": google_id } },
+                        None,
+                    )
+                    .await?;
+                user.google_id = Some(google_id.to_string());
+            }
+            return Ok(user);
+        }
+        if let Some(user) = self.find_user_by_google_id(google_id).await? {
+            return Ok(user);
+        }
+        let user = User {
+            _id: Uuid::new_v4().to_string(),
+            email: email_lower,
+            password_hash: None,
+            google_id: Some(google_id.to_string()),
+            created_at: Utc::now(),
+        };
+        self.users.insert_one(&user, None).await?;
         Ok(user)
     }
 

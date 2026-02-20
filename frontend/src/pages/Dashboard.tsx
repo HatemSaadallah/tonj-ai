@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { createMatch, joinMatch, getGuest } from '../api';
 
 export function Dashboard() {
@@ -54,7 +54,9 @@ export function Dashboard() {
           <h1 className="text-3xl font-bold">Tonj Arena</h1>
           <p className="text-slate-300">Jawaker-style 2-player card battles. Pick a mode and jump in.</p>
         </div>
-        <div className="pill text-sm text-slate-200">Guest Mode</div>
+        <Link to="/login" className="pill text-sm text-slate-200">
+          Sign in
+        </Link>
       </div>
 
       {error && (

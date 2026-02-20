@@ -17,6 +17,9 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/me", get(auth::me))
+        .route("/api/auth/providers", get(auth_providers))
+        .route("/api/auth/google", get(auth::google_redirect))
+        .route("/api/auth/google/callback", get(auth::google_callback))
         .route(
             "/api/matches",
             post(create_match).route_layer(middleware::from_fn_with_state(
@@ -42,6 +45,12 @@ pub fn router(state: AppState) -> Router<AppState> {
 
 pub async fn healthz() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
+}
+
+async fn auth_providers(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let google = state.config.google_client_id.is_some()
+        && state.config.google_client_secret.is_some();
+    Json(json!({ "google": google }))
 }
 
 #[derive(serde::Deserialize)]
