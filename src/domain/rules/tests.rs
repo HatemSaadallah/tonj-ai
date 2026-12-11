@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::viewer::SeatRatings;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 use std::collections::HashSet;
@@ -244,9 +245,9 @@ fn staged_card_is_the_only_playable_card() {
     }
     let moves = game.legal_moves(0);
     assert!(!moves.is_empty());
-    assert!(moves
-        .iter()
-        .all(|m| matches!(m, Move::Play { card, .. } if *card == staged)));
+    assert!(moves.iter().all(
+        |m| matches!(m, Move::Play { card, .. } | Move::DiscardToWaste { card } if *card == staged)
+    ));
 }
 
 #[test]
@@ -295,20 +296,50 @@ fn unplayable_reserve_allows_drawing_and_flipping() {
 }
 
 #[test]
-fn discard_is_rejected_while_the_staged_card_has_a_play() {
+fn discarding_a_foundation_playable_staged_card_dumps_it_and_triggers_tonj() {
     let mut game = blocked_game();
     let ace = card(Suit::Clubs, Rank::Ace, 0);
     game.players[0].staged_hand = Some(ace);
-    let before = game.clone();
 
-    assert!(!game
+    assert!(game
         .legal_moves(0)
         .contains(&Move::DiscardToWaste { card: ace }));
+    game.apply_move(0, Move::DiscardToWaste { card: ace })
+        .unwrap();
+    assert_eq!(game.players[0].staged_hand, None);
+    assert_eq!(game.players[0].waste.last(), Some(&ace));
+    assert_eq!(game.turn_player, 1);
     assert_eq!(
-        game.apply_move(0, Move::DiscardToWaste { card: ace }),
-        Err(RulesError::IllegalMove)
+        game.last_event,
+        Some(GameEvent::Tonj {
+            player: 1,
+            missed_card: Some(ace),
+        })
     );
-    assert_eq!(game, before);
+}
+
+#[test]
+fn discarding_a_house_playable_staged_card_ends_turn_without_tonj() {
+    let mut game = blocked_game();
+    let queen = card(Suit::Hearts, Rank::Queen, 0);
+    game.houses[0] = vec![card(Suit::Spades, Rank::King, 0)];
+    game.players[0].staged_hand = Some(queen);
+
+    assert!(game
+        .legal_moves(0)
+        .contains(&Move::DiscardToWaste { card: queen }));
+    game.apply_move(0, Move::DiscardToWaste { card: queen })
+        .unwrap();
+    assert_eq!(game.players[0].staged_hand, None);
+    assert_eq!(game.players[0].waste.last(), Some(&queen));
+    assert_eq!(game.turn_player, 1);
+    assert_eq!(
+        game.last_event,
+        Some(GameEvent::Discarded {
+            player: 0,
+            card: queen,
+        })
+    );
 }
 
 #[test]
@@ -568,7 +599,7 @@ fn viewer_state_hides_face_down_cards_and_user_ids() {
     let mut rng = StdRng::seed_from_u64(42);
     let game = GameState::new_with_rng(ALICE, BOB, RulesConfig::default(), &mut rng);
 
-    let view = game.to_viewer(1, "pvp", "ABC123", None);
+    let view = game.to_viewer(1, "pvp", "ABC123", None, SeatRatings::unrated());
     let json = serde_json::to_string(&view).unwrap();
 
     assert!(!json.contains(ALICE) && !json.contains(BOB));
@@ -593,7 +624,7 @@ fn viewer_state_hides_face_down_cards_and_user_ids() {
 #[test]
 fn viewer_state_keeps_ai_names() {
     let game = GameState::new(ALICE, "AI Falcon", RulesConfig::default());
-    let view = game.to_viewer(0, "pvai", "ABC123", Some("hard"));
+    let view = game.to_viewer(0, "pvai", "ABC123", Some("hard"), SeatRatings::unrated());
     assert_eq!(view.players[1].name, "AI Falcon");
     assert_eq!(view.players[0].name, "Player 1");
     assert_eq!(view.ai_profile.as_deref(), Some("hard"));
@@ -660,7 +691,37 @@ fn viewer_state_hides_buried_waste_cards() {
     let buried = card(Suit::Hearts, Rank::Five, 1);
     let top = card(Suit::Hearts, Rank::Six, 1);
     game.players[1].waste = vec![buried, top];
-    let json = serde_json::to_string(&game.to_viewer(0, "pvp", "ABC123", None)).unwrap();
+    let json =
+        serde_json::to_string(&game.to_viewer(0, "pvp", "ABC123", None, SeatRatings::unrated()))
+            .unwrap();
     assert!(!json.contains(&serde_json::to_string(&buried).unwrap()));
     assert!(json.contains(&serde_json::to_string(&top).unwrap()));
+}
+
+#[test]
+fn viewer_state_shows_each_seats_rating_and_tier() {
+    let game = GameState::new(ALICE, BOB, RulesConfig::default());
+    let ratings = SeatRatings {
+        elos: [1350, 980],
+        deltas: None,
+    };
+    let view = game.to_viewer(0, "pvp", "ABC123", None, ratings);
+    assert_eq!((view.players[0].elo, view.players[1].elo), (1350, 980));
+    assert_eq!(view.players[0].rank_tier, "Tactician");
+    assert_eq!(view.players[1].rank_tier, "Novice");
+    assert_eq!((view.elo_delta, view.new_elo), (None, None));
+}
+
+#[test]
+fn viewer_state_reports_only_the_viewers_own_rating_change() {
+    let mut game = GameState::new(ALICE, BOB, RulesConfig::default());
+    game.resign(0).unwrap();
+    let ratings = SeatRatings {
+        elos: [1188, 1212],
+        deltas: Some([-12, 12]),
+    };
+    let loser = game.to_viewer(0, "pvp", "ABC123", None, ratings);
+    let winner = game.to_viewer(1, "pvp", "ABC123", None, ratings);
+    assert_eq!((loser.elo_delta, loser.new_elo), (Some(-12), Some(1188)));
+    assert_eq!((winner.elo_delta, winner.new_elo), (Some(12), Some(1212)));
 }

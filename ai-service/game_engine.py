@@ -284,7 +284,7 @@ def has_legal_move(state: GameState, player: int) -> bool:
     sources = available_sources(state, player)
     if any(_card_moves(state, player, card, source) for card, source in sources):
         return True
-    if must_discard(state, player):
+    if state["players"][player]["staged_hand"] is not None:
         return True
     return can_flip_waste(state, player) or can_draw_from_hand(state, player)
 
@@ -297,7 +297,7 @@ def legal_moves(state: GameState, player: int) -> list[Move]:
     for card, source in available_sources(state, player):
         moves.extend(_card_moves(state, player, card, source))
     staged = state["players"][player]["staged_hand"]
-    if staged is not None and must_discard(state, player):
+    if staged is not None:
         moves.append(make_discard(staged))
         return moves
     if can_flip_waste(state, player):
@@ -385,13 +385,18 @@ def _apply_draw(state: GameState, player: int) -> bool:
 
 def _apply_discard(state: GameState, player: int, card: Card) -> bool:
     me = state["players"][player]
-    if me["staged_hand"] != card or not must_discard(state, player):
+    if me["staged_hand"] != card:
         return False
-    # A discardable staged card has no play at all, so a discard can never be a Tonj.
+    # Any drawn staged card may be dumped to waste; dumping one that fits a
+    # foundation still puts it in waste and triggers Tonj.
+    triggers_tonj = card_could_go_to_foundation(state, card)
     me["staged_hand"] = None
     me["waste"].append(card)
-    state["last_event"] = {"Discarded": {"player": player, "card": card}}
-    _end_turn(state)
+    if triggers_tonj:
+        _steal_turn(state, player, card)
+    else:
+        state["last_event"] = {"Discarded": {"player": player, "card": card}}
+        _end_turn(state)
     return True
 
 

@@ -199,7 +199,15 @@ class EngineRuleTests(unittest.TestCase):
         self.assertFalse(ge.apply_move(state, 0, jack_move))
         legal = ge.legal_moves(state, 0)
         self.assertTrue(legal)
-        self.assertTrue(all(play_body(m)["card"] == card("Spades", "Four") for m in legal))
+        staged = card("Spades", "Four")
+        self.assertTrue(
+            all(
+                (play_body(m)["card"] == staged)
+                if isinstance(m, dict) and "Play" in m
+                else (isinstance(m, dict) and m.get("DiscardToWaste", {}).get("card") == staged)
+                for m in legal
+            )
+        )
 
     def test_reserve_with_a_play_blocks_draw_and_flip(self) -> None:
         houses = kings(8)
@@ -218,12 +226,27 @@ class EngineRuleTests(unittest.TestCase):
         self.assertTrue(ge.apply_move(state, 0, "DrawFromHand"))
         self.assertEqual(state["players"][0]["staged_hand"], card("Clubs", "Three"))
 
-    def test_discard_is_rejected_while_the_staged_card_has_a_play(self) -> None:
+    def test_discarding_a_foundation_playable_staged_card_triggers_tonj(self) -> None:
+        ace = card("Clubs", "Ace")
+        state = make_state(kings(8), {"reserve": [card("Diamonds", "Five")], "staged": ace})
+        discard = {"DiscardToWaste": {"card": ace}}
+        self.assertIn(discard, ge.legal_moves(state, 0))
+        self.assertTrue(ge.apply_move(state, 0, discard))
+        self.assertIsNone(state["players"][0]["staged_hand"])
+        self.assertEqual(state["players"][0]["waste"][-1], ace)
+        self.assertEqual(state["turn_player"], 1)
+        self.assertEqual(state["last_event"], {"Tonj": {"player": 1, "missed_card": ace}})
+
+    def test_discarding_a_house_playable_staged_card_ends_turn_without_tonj(self) -> None:
         staged = card("Hearts", "Queen")
         state = make_state(kings(8), {"reserve": [card("Diamonds", "Five")], "staged": staged})
         discard = {"DiscardToWaste": {"card": staged}}
-        self.assertNotIn(discard, ge.legal_moves(state, 0))
-        self.assertFalse(ge.apply_move(state, 0, discard))
+        self.assertIn(discard, ge.legal_moves(state, 0))
+        self.assertTrue(ge.apply_move(state, 0, discard))
+        self.assertIsNone(state["players"][0]["staged_hand"])
+        self.assertEqual(state["players"][0]["waste"][-1], staged)
+        self.assertEqual(state["turn_player"], 1)
+        self.assertIn("Discarded", state["last_event"])
 
     def test_discarding_an_unplayable_staged_card_ends_the_turn(self) -> None:
         staged = card("Diamonds", "Five")

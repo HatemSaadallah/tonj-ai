@@ -329,10 +329,8 @@ impl GameState {
                 }
             }
         }
-        if self.must_discard(player) {
-            if let Some(card) = self.players[player].staged_hand {
-                moves.push(Move::DiscardToWaste { card });
-            }
+        if let Some(card) = self.players[player].staged_hand {
+            moves.push(Move::DiscardToWaste { card });
         }
         if self.can_flip_waste(player) {
             moves.push(Move::FlipWasteIntoHand);
@@ -396,13 +394,6 @@ impl GameState {
         all_targets(player)
             .iter()
             .any(|target| self.play_is_legal(player, card, source, target))
-    }
-
-    /// Staged hand must be discarded when it has no valid play anywhere.
-    fn must_discard(&self, player: usize) -> bool {
-        self.players[player]
-            .staged_hand
-            .is_some_and(|staged| !self.card_has_any_play(staged, CardSource::StagedHand, player))
     }
 
     /// The single source of truth for whether `card` may move from `source` to `target`.
@@ -573,14 +564,18 @@ impl GameState {
         if self.players[player].staged_hand != Some(card) {
             return Err(RulesError::CardNotAvailable);
         }
-        if !self.must_discard(player) {
-            return Err(RulesError::IllegalMove);
-        }
+        // Any drawn staged card may be dumped to waste; dumping one that fits a
+        // foundation still puts it in waste and triggers Tonj.
+        let triggers_tonj = self.fits_any_foundation(card);
         let me = &mut self.players[player];
         me.staged_hand = None;
         me.waste.push(card);
-        self.last_event = Some(GameEvent::Discarded { player, card });
-        self.end_turn();
+        if triggers_tonj {
+            self.steal_turn(player, Some(card));
+        } else {
+            self.last_event = Some(GameEvent::Discarded { player, card });
+            self.end_turn();
+        }
         Ok(())
     }
 

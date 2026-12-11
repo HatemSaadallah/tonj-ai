@@ -47,13 +47,14 @@ On your turn, you may make as many legal plays as you want until your turn ends.
 - **Reserve priority:** If the top card of your reserve has **any** legal play, you **must not** draw from hand or flip your waste pile.
 - **FlipWasteIntoHand:** Allowed when `staged_hand` is empty, `hand` is empty, `waste` is non-empty, and reserve top has no legal play. Reverses `waste` into `hand` without revealing a card.
 - **DrawFromHand:** Allowed when `staged_hand` is empty, `hand` is non-empty, and reserve top has no legal play. Reveals the top card of `hand` as `staged_hand`.
-- **DiscardToWaste:** Allowed **only** when `staged_hand` is present and has **no legal play** anywhere on the board. Moves `staged_hand` onto your waste pile and ends your turn.
+- **DiscardToWaste:** Allowed whenever `staged_hand` is present. Moves `staged_hand` onto your waste pile and ends your turn. If the discarded card could have been played to a foundation, **Tonj** triggers.
 
 ---
 
 ## 3. Auto-Tonj (Mandatory Foundation Rule)
 
 - **On `Play`:** If you play a card to a non-foundation target when **that same card** could have been played to a foundation, **Tonj** triggers automatically: your turn ends immediately and passes to your opponent (unless that play just won the game).
+- **On `DiscardToWaste`:** If you discard a `staged_hand` card to your waste pile when that card could have been played to a foundation, the card lands on your waste pile and **Tonj** triggers automatically.
 - **On `DrawFromHand`:** If you draw from your hand while **any** available card on your turn could be played to a foundation, **Tonj** triggers automatically: the card is **not** drawn/stranded, and your turn passes immediately to your opponent.
 
 ---
