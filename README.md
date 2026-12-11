@@ -108,11 +108,11 @@ Each legal move $a_i \in \mathcal{A}(s)$ is encoded explicitly as $\phi_{\text{m
 (move type, source slot, destination slot, and card suit/rank) and scored against $h_s$ in a
 single batched pass:
 
-$$
-z_i = f_\theta\!\big(h_s,\; \phi_{\text{move}}(a_i, s, p)\big), \qquad
+```math
+z_i = f_\theta\big(h_s,\; \phi_{\text{move}}(a_i, s, p)\big), \qquad
 \pi_\theta^{(T)}(a_i \mid s, p) = \frac{\exp(z_i / T)}{\sum_{a_j \in \mathcal{A}(s)} \exp(z_j / T)}, \qquad
-V_\theta(s, p) = \tanh\!\big(v_\theta(h_s)\big) \in [-1, 1]
-$$
+V_\theta(s, p) = \tanh\big(v_\theta(h_s)\big) \in [-1, 1]
+```
 
 Because every candidate move is scored through its own semantic feature vector, the policy is
 strictly **permutation-invariant** to the order of `legal_moves`.
@@ -125,14 +125,14 @@ strictly **permutation-invariant** to the order of `legal_moves`.
 2. **Leak-free split (`train.py`):** Positions are split **90% / 10% by whole game ID**
    (1,957,936 train / 216,663 validation) so correlated states from the same deal never leak
    across splits.
-3. **Joint policy + value loss:** For each position $(s, a^*, y)$ with expert move $a^*$ and
-   terminal game outcome $y \in \{-1, 0, +1\}$ from the acting player's perspective:
+3. **Joint policy + value loss:** For each position $`(s, a^*, y)`$ with expert move $`a^*`$ and
+   terminal game outcome $`y \in \{-1, 0, +1\}`$ from the acting player's perspective:
 
-$$
-\mathcal{L}_{\text{BC}}(\theta) = \mathbb{E}_{(s, a^*, y)}\!\left[ -w(y)\,\log \pi_\theta^{(1)}(a^* \mid s) + c_v \big(V_\theta(s) - y\big)^2 \right],
+```math
+\mathcal{L}_{\text{BC}}(\theta) = \mathbb{E}_{(s, a^*, y)}\left[ -w(y)\,\log \pi_\theta^{(1)}(a^* \mid s) + c_v \big(V_\theta(s) - y\big)^2 \right],
 \qquad
 w(y) = \begin{cases} 1.0 & \text{if } y \ge 0 \\ 0.5 & \text{if } y < 0 \end{cases}
-$$
+```
 
 with $c_v = 0.5$, Adam ($\text{lr} = 10^{-3}$), batch size $512$, trained for 20 epochs on an
 NVIDIA A100 MIG (`3g.40gb`).
@@ -144,22 +144,26 @@ batches of full self-play games under the tempered policy $\pi_{\theta_{\text{ol
 ($T = 0.9$) and stores exact sampling log-probabilities so importance ratios stay strictly
 on-policy:
 
-$$
-r_t(\theta) = \exp\!\Big(\log \pi_\theta^{(T)}(a_t \mid s_t) - \log \pi_{\theta_{\text{old}}}^{(T)}(a_t \mid s_t)\Big)
-$$
+```math
+r_t(\theta) = \exp\Big(\log \pi_\theta^{(T)}(a_t \mid s_t) - \log \pi_{\theta_{\text{old}}}^{(T)}(a_t \mid s_t)\Big)
+```
 
-Using undiscounted Monte-Carlo terminal returns $G_t \in \{-1, 0, +1\}$ (which naturally handle
-multi-move combo turns without per-action discount collapse) and batch-standardized advantages
-$\hat{A}_t = \frac{(G_t - V_{\theta_{\text{old}}}(s_t)) - \mu}{\sigma + 10^{-8}}$, the clipped
-PPO objective optimizes:
+Using undiscounted Monte-Carlo terminal returns $`G_t \in \{-1, 0, +1\}`$ (which naturally handle
+multi-move combo turns without per-action discount collapse) and batch-standardized advantages:
 
-$$
-\mathcal{L}_{\text{PPO}}(\theta) = \mathbb{E}_t\!\left[
-  -\min\!\Big(r_t(\theta)\hat{A}_t,\; \operatorname{clip}\!\big(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon\big)\hat{A}_t\Big)
+```math
+\hat{A}_t = \frac{(G_t - V_{\theta_{\text{old}}}(s_t)) - \mu}{\sigma + 10^{-8}}
+```
+
+the clipped PPO objective optimizes:
+
+```math
+\mathcal{L}_{\text{PPO}}(\theta) = \mathbb{E}_t\left[
+  -\min\Big(r_t(\theta)\hat{A}_t,\; \operatorname{clip}\big(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon\big)\hat{A}_t\Big)
   + c_v \big(V_\theta(s_t) - G_t\big)^2
-  - c_e\,\mathcal{H}\!\big(\pi_\theta^{(T)}(\cdot \mid s_t)\big)
+  - c_e\,\mathcal{H}\big(\pi_\theta^{(T)}(\cdot \mid s_t)\big)
 \right]
-$$
+```
 
 with $\epsilon = 0.2$, $c_v = 0.5$, $c_e = 0.01$, gradient norm clipping at $0.5$, and 4 PPO
 epochs per 48-game rollout batch.
@@ -170,11 +174,11 @@ At serving time, [`ismcts.py`](ai-service/ismcts.py) handles hidden cards (burie
 face-down hands, and buried waste) without peeking by sampling **deck-consistent
 determinizations** $w \sim P(\cdot \mid I_t)$ from the player's observable information set
 $I_t$. Each iteration runs tree selection with exploration constant $c$ (combining visit counts
-$N(s, a)$ and optional root policy priors $P_\theta(a \mid s)$):
+$N(s, a)$ and optional root policy priors $`P_\theta(a \mid s)`$):
 
-$$
+```math
 a^* = \arg\max_{a \in \mathcal{A}(s)} \left( \bar{Q}(s, a) + c\, P_\theta(a \mid s)\,\frac{\sqrt{N(s)}}{1 + N(s, a)} \right)
-$$
+```
 
 followed by bounded heuristic rollouts evaluated at a consistent turn boundary, strictly capped
 below the backend's 2-second HTTP timeout (0.10 s `easy` → 0.80 s `insane`).
@@ -213,7 +217,7 @@ Building and benchmarking the end-to-end stack surfaced several concrete finding
    latest-vs-latest PPO self-play quickly developed narrow counter-strategies against itself
    (beating BC `51–48` in the mirror) while drifting away from generalizable play against the
    reserve-first heuristic (`40–60`). Additionally, because each Tonj deal generates ~270
-   strongly correlated states sharing one binary outcome $G_t \in \{-1, +1\}$, the value head
+   strongly correlated states sharing one binary outcome $`G_t \in \{-1, +1\}`$, the value head
    overfits faster than the policy head. Anchoring RL with a mixed opponent pool (latest +
    historical checkpoints + heuristic), KL regularization toward $\pi_{\text{BC}}$, and
    stronger value-head dropout/weight decay is the clear next step.
@@ -236,20 +240,20 @@ Player skill is tracked in [`src/domain/elo.rs`](src/domain/elo.rs) and persiste
 Every player starts at $R_0 = 1200$ with a rating floor of $R_{\min} = 100$. Given ratings
 $R_A, R_B$ and games played $n_A$, the expected win probability and piecewise $K$-factor are:
 
-$$
+```math
 E_A = \frac{1}{1 + 10^{(R_B - R_A) / 400}}, \qquad
 K(R_A, n_A) = \begin{cases}
   40 & \text{if } n_A < 15 \;\text{(provisional)} \\
   16 & \text{if } R_A \ge 2000 \;\text{(high-rated stability)} \\
   24 & \text{otherwise}
 \end{cases}
-$$
+```
 
-When a match finishes with outcome $S_A \in \{0, 1\}$, the post-match rating update is:
+When a match finishes with outcome $`S_A \in \{0, 1\}`$, the post-match rating update is:
 
-$$
-\Delta R_A = \max\!\Big(R_{\min},\; R_A + \operatorname{round}\!\big(K(R_A, n_A)\, w\, (S_A - E_A)\big)\Big) - R_A
-$$
+```math
+\Delta R_A = \max\Big(R_{\min},\; R_A + \operatorname{round}\big(K(R_A, n_A)\, w\, (S_A - E_A)\big)\Big) - R_A
+```
 
 - **PvP matches** use full weight $w = 1.0$ for both seats.
 - **PvAI matches** use half weight $w = 0.5$ against fixed AI anchor ratings (`easy = 900`,
@@ -272,13 +276,13 @@ $$
 [`src/app/matchmaking.rs`](src/app/matchmaking.rs) pairs queued players by closest rating
 within a tolerance window that widens smoothly the longer a player waits:
 
-$$
-\Delta_{\max}(t) = \min\!\Big(500,\; 100 + 50\,\Big\lfloor \frac{t}{10\text{ s}} \Big\rfloor\Big)
-$$
+```math
+\Delta_{\max}(t) = \min\Big(500,\; 100 + 50\,\Big\lfloor \frac{t}{10\text{ s}} \Big\rfloor\Big)
+```
 
 Two queued players $A$ and $B$ are eligible to match whenever
-$|R_A - R_B| \le \max\!\big(\Delta_{\max}(t_A),\, \Delta_{\max}(t_B)\big)$, always selecting
-the eligible opponent with the smallest $|R_A - R_B|$. Heartbeat polling automatically prunes
+$`|R_A - R_B| \le \max\big(\Delta_{\max}(t_A),\, \Delta_{\max}(t_B)\big)`$, always selecting
+the eligible opponent with the smallest $`|R_A - R_B|`$. Heartbeat polling automatically prunes
 disconnected players after 20 seconds.
 
 ---
