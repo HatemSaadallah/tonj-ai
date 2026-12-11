@@ -85,8 +85,8 @@ chooses the AI's moves, and MongoDB stores users, sessions, ratings and matches.
   reference.
 - Studio Web Audio tabletop SFX (pink-noise felt card snap, linen draw slide, pentatonic
   combo-escalating marimba foundation chimes, woodblock timer tick, a startling tabletop slam
-  + brass stinger + spoken *"TONJ!"* callout on missed foundations, and victory/defeat harp
-  cadences) synthesized at runtime with zero audio files. A mute toggle is saved in
+  with a brass stinger and spoken *"TONJ!"* callout on missed foundations, and victory/defeat
+  harp cadences) synthesized at runtime with zero audio files. A mute toggle is saved in
   `localStorage`.
 
 ---
@@ -159,7 +159,7 @@ the clipped PPO objective optimizes:
 
 ```math
 \mathcal{L}_{\text{PPO}}(\theta) = \mathbb{E}_t\left[
-  -\min\Big(r_t(\theta)\hat{A}_t,\; \operatorname{clip}\big(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon\big)\hat{A}_t\Big)
+  -\min\Big(r_t(\theta)\hat{A}_t,\; \mathrm{clip}\big(r_t(\theta),\, 1-\epsilon,\, 1+\epsilon\big)\hat{A}_t\Big)
   + c_v \big(V_\theta(s_t) - G_t\big)^2
   - c_e\,\mathcal{H}\big(\pi_\theta^{(T)}(\cdot \mid s_t)\big)
 \right]
@@ -252,7 +252,7 @@ K(R_A, n_A) = \begin{cases}
 When a match finishes with outcome $`S_A \in \{0, 1\}`$, the post-match rating update is:
 
 ```math
-\Delta R_A = \max\Big(R_{\min},\; R_A + \operatorname{round}\big(K(R_A, n_A)\, w\, (S_A - E_A)\big)\Big) - R_A
+\Delta R_A = \max\Big(R_{\min},\; R_A + \mathrm{round}\big(K(R_A, n_A)\, w\, (S_A - E_A)\big)\Big) - R_A
 ```
 
 - **PvP matches** use full weight $w = 1.0$ for both seats.
