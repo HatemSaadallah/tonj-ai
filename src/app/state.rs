@@ -1,4 +1,6 @@
+use crate::app::chat::{ChatEntry, ReactionEvent};
 use crate::app::match_manager::MatchManager;
+use crate::app::matchmaking::MatchmakingQueue;
 use crate::app::rate_limit::RateLimiter;
 use crate::domain::viewer::ViewerGameState;
 use crate::infra::db::MongoRepo;
@@ -29,6 +31,7 @@ pub struct AppState {
     pub config: AppConfig,
     pub db: MongoRepo,
     pub matches: MatchManager,
+    pub matchmaking: Arc<MatchmakingQueue>,
     pub rate_limiter: Arc<Mutex<RateLimiter>>,
     pub cookie_key: Key,
 }
@@ -36,10 +39,12 @@ pub struct AppState {
 impl AppState {
     pub fn new(config: AppConfig, db: MongoRepo, matches: MatchManager) -> Self {
         let cookie_key = derive_cookie_key(&config.cookie_secret);
+        let matchmaking = Arc::new(MatchmakingQueue::new(Arc::new(matches.clone())));
         Self {
             config,
             db,
             matches,
+            matchmaking,
             rate_limiter: Arc::new(Mutex::new(RateLimiter::default())),
             cookie_key,
         }
@@ -196,6 +201,12 @@ pub enum WsServerMessage {
     Error {
         reason: String,
     },
+    /// Recent PvP chat, sent once right after `MatchState` when there is any.
+    ChatHistory {
+        messages: Vec<ChatEntry>,
+    },
+    ChatMessage(ChatEntry),
+    Reaction(ReactionEvent),
 }
 
 impl WsServerMessage {

@@ -3,7 +3,7 @@ use crate::app::identity::ensure_identity;
 use crate::app::match_manager::match_metadata;
 use crate::app::rate_limit::Endpoint;
 use crate::app::state::{AppState, CreateMatchRequest, JoinMatchRequest, MatchMetadata, UserId};
-use crate::app::{auth, oauth};
+use crate::app::{auth, oauth, profile, ranked};
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -31,12 +31,29 @@ pub fn router(state: AppState) -> Router<AppState> {
         .route("/api/auth/providers", get(auth_providers))
         .route("/api/auth/google", get(oauth::google_redirect))
         .route("/api/auth/google/callback", get(oauth::google_callback))
+        .route("/api/profile/theme", post(profile::save_theme))
         .route("/api/matches", post(create_match).route_layer(identified()))
         .route(
             "/api/matches/join",
             post(join_match).route_layer(identified()),
         )
         .route("/api/matches/:id", get(get_match).route_layer(identified()))
+        .route(
+            "/api/matchmaking/join",
+            post(ranked::join_queue).route_layer(identified()),
+        )
+        .route(
+            "/api/matchmaking/status",
+            get(ranked::queue_status).route_layer(identified()),
+        )
+        .route(
+            "/api/matchmaking/leave",
+            post(ranked::leave_queue).route_layer(identified()),
+        )
+        .route(
+            "/api/leaderboard",
+            get(ranked::leaderboard).route_layer(identified()),
+        )
 }
 
 pub async fn healthz(State(state): State<AppState>) -> Response {

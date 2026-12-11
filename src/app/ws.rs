@@ -1,5 +1,8 @@
 //! `/ws/matches/:id`: one socket per player connection, bridged to the match actor.
 
+use crate::app::chat::{
+    ChatMessageRequest, ChatTextError, ReactionKind, ReactionRequest, CHAT_MAX_RAW_BYTES,
+};
 use crate::app::error::AppError;
 use crate::app::identity::resolve_identity;
 use crate::app::match_manager::{parse_state, MatchCommand, MatchHandle};
@@ -75,6 +78,7 @@ fn final_state_message(
         match_doc.mode.as_str(),
         &match_doc.invite_code,
         match_doc.ai_profile.as_deref(),
+        match_doc.seat_ratings(),
     );
     Ok(WsServerMessage::MatchState(view))
 }
@@ -169,6 +173,8 @@ enum ClientRequest {
     Ping,
     PlayMove(Move),
     Resign,
+    Chat(String),
+    React(ReactionKind),
 }
 
 fn parse_client_text(text: &str) -> Result<ClientRequest, &'static str> {
@@ -179,8 +185,22 @@ fn parse_client_text(text: &str) -> Result<ClientRequest, &'static str> {
         "play_move" => serde_json::from_value(message.payload)
             .map(ClientRequest::PlayMove)
             .map_err(|_| "invalid move"),
+        "chat_message" => parse_chat(message.payload),
+        "reaction" => serde_json::from_value::<ReactionRequest>(message.payload)
+            .map(|request| ClientRequest::React(request.kind))
+            .map_err(|_| "invalid reaction"),
         _ => Err("unknown message kind"),
     }
+}
+
+/// Chat text, refusing huge payloads here so they never reach the match actor.
+fn parse_chat(payload: serde_json::Value) -> Result<ClientRequest, &'static str> {
+    let request: ChatMessageRequest =
+        serde_json::from_value(payload).map_err(|_| "invalid chat message")?;
+    if request.text.len() > CHAT_MAX_RAW_BYTES {
+        return Err(ChatTextError::TooLong.reason());
+    }
+    Ok(ClientRequest::Chat(request.text))
 }
 
 /// Handle one client frame; returns a reply meant only for this client.
@@ -199,6 +219,16 @@ async fn handle_text(connection: &Connection, text: &str) -> Option<WsServerMess
         ClientRequest::Resign => MatchCommand::Resign {
             conn_id: connection.conn_id,
             user_id: connection.user_id.clone(),
+        },
+        ClientRequest::Chat(text) => MatchCommand::ChatMessage {
+            conn_id: connection.conn_id,
+            user_id: connection.user_id.clone(),
+            text,
+        },
+        ClientRequest::React(kind) => MatchCommand::Reaction {
+            conn_id: connection.conn_id,
+            user_id: connection.user_id.clone(),
+            kind,
         },
     };
     let Some(handle) = &connection.handle else {
@@ -243,6 +273,44 @@ mod tests {
             parse_client_text(play),
             Ok(ClientRequest::PlayMove(Move::Play { .. }))
         ));
+    }
+
+    #[test]
+    fn chat_message_parses_its_text() {
+        assert_eq!(
+            parse_client_text(r#"{"kind":"chat_message","payload":{"text":" gg "}}"#),
+            Ok(ClientRequest::Chat(" gg ".to_string()))
+        );
+        assert_eq!(
+            parse_client_text(r#"{"kind":"chat_message","payload":{}}"#),
+            Err("invalid chat message")
+        );
+    }
+
+    #[test]
+    fn huge_chat_payload_is_refused_before_reaching_the_actor() {
+        let text = "a ".repeat(CHAT_MAX_RAW_BYTES);
+        let frame = serde_json::json!({ "kind": "chat_message", "payload": { "text": text } });
+        assert_eq!(
+            parse_client_text(&frame.to_string()),
+            Err("message is too long (240 characters max)")
+        );
+    }
+
+    #[test]
+    fn reaction_parses_known_kinds_only() {
+        assert_eq!(
+            parse_client_text(r#"{"kind":"reaction","payload":{"kind":"good_luck"}}"#),
+            Ok(ClientRequest::React(ReactionKind::GoodLuck))
+        );
+        assert_eq!(
+            parse_client_text(r#"{"kind":"reaction","payload":{"kind":"tonj_taunt"}}"#),
+            Ok(ClientRequest::React(ReactionKind::TonjTaunt))
+        );
+        assert_eq!(
+            parse_client_text(r#"{"kind":"reaction","payload":{"kind":"wave"}}"#),
+            Err("invalid reaction")
+        );
     }
 
     #[test]

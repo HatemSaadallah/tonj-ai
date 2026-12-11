@@ -1,12 +1,16 @@
 //! Match registry: creates and joins matches and owns one [`MatchActor`] per live match.
 
+use crate::app::chat::ReactionKind;
 use crate::app::error::AppError;
-use crate::app::match_actor::MatchActor;
+use crate::app::match_actor::{MatchActor, NOT_A_PLAYER};
+use crate::app::matchmaking::{MatchCreator, QueuedPlayer};
 use crate::app::state::{MatchMetadata, WsServerMessage};
+use crate::domain::elo::{ai_elo, DEFAULT_ELO};
 use crate::domain::rules::{display_name, GameState, GameStatus, Move, RulesConfig};
 use crate::domain::viewer::AI_ID_PREFIX;
 use crate::infra::db::MongoRepo;
 use crate::infra::models::{AiDifficulty, MatchDocument, MatchMode, MatchStatus};
+use async_trait::async_trait;
 use chrono::Utc;
 use rand::distributions::Alphanumeric;
 use rand::{thread_rng, Rng};
@@ -52,11 +56,52 @@ pub enum MatchCommand {
         conn_id: u64,
         user_id: String,
     },
+    /// Raw chat text from a player; the actor cleans and checks it.
+    ChatMessage {
+        conn_id: u64,
+        user_id: String,
+        text: String,
+    },
+    Reaction {
+        conn_id: u64,
+        user_id: String,
+        kind: ReactionKind,
+    },
     /// The second seat was claimed in the database; adopt the started game.
     PlayerJoined {
         players: Vec<String>,
         state: Box<GameState>,
+        player_elos: [i32; 2],
     },
+}
+
+/// Everything needed to store a new match.
+struct NewMatch {
+    players: Vec<String>,
+    game: GameState,
+    status: MatchStatus,
+    mode: MatchMode,
+    ai_profile: Option<String>,
+    player_elos: [i32; 2],
+}
+
+impl NewMatch {
+    fn into_document(self) -> Result<MatchDocument, AppError> {
+        Ok(MatchDocument {
+            _id: uuid::Uuid::new_v4().to_string(),
+            status: self.status,
+            players: self.players,
+            invite_code: random_code(),
+            state_json: serde_json::to_string(&self.game).map_err(AppError::internal)?,
+            updated_at: Utc::now(),
+            winner: None,
+            mode: self.mode,
+            ai_profile: self.ai_profile,
+            elo_applied: false,
+            elo_deltas: None,
+            player_elos: Some(self.player_elos),
+        })
+    }
 }
 
 impl MatchManager {
@@ -74,37 +119,32 @@ impl MatchManager {
         mode: MatchMode,
         difficulty: Option<AiDifficulty>,
     ) -> Result<MatchDocument, AppError> {
-        let (players, game, status, ai_profile) = match mode {
+        let host_elo = self.repo.get_rating(&user_id).await?.elo;
+        let new_match = match mode {
             MatchMode::Pvai => {
                 let ai_name = format!("{AI_ID_PREFIX}{}", random_ai_name());
                 let game = GameState::new(&user_id, &ai_name, RulesConfig::default());
-                let profile = difficulty
-                    .unwrap_or(AiDifficulty::Medium)
-                    .as_str()
-                    .to_string();
-                (
-                    vec![user_id, ai_name],
+                let profile = difficulty.unwrap_or(AiDifficulty::Medium).as_str();
+                NewMatch {
+                    players: vec![user_id, ai_name],
                     game,
-                    MatchStatus::Active,
-                    Some(profile),
-                )
+                    status: MatchStatus::Active,
+                    mode,
+                    ai_profile: Some(profile.to_string()),
+                    player_elos: [host_elo, ai_elo(Some(profile))],
+                }
             }
-            MatchMode::Pvp => {
-                let game = GameState::new_waiting(&user_id, RulesConfig::default());
-                (vec![user_id], game, MatchStatus::Waiting, None)
-            }
+            MatchMode::Pvp => NewMatch {
+                game: GameState::new_waiting(&user_id, RulesConfig::default()),
+                players: vec![user_id],
+                status: MatchStatus::Waiting,
+                mode,
+                ai_profile: None,
+                // The second seat's rating is filled in when someone joins.
+                player_elos: [host_elo, DEFAULT_ELO],
+            },
         };
-        let match_doc = MatchDocument {
-            _id: uuid::Uuid::new_v4().to_string(),
-            status,
-            players,
-            invite_code: random_code(),
-            state_json: serde_json::to_string(&game).map_err(AppError::internal)?,
-            updated_at: Utc::now(),
-            winner: None,
-            mode,
-            ai_profile,
-        };
+        let match_doc = new_match.into_document()?;
         self.repo.insert_match(&match_doc).await?;
         if mode == MatchMode::Pvai {
             // The AI may hold the first turn, so its clock must run before anyone connects.
@@ -133,10 +173,13 @@ impl MatchManager {
             AppError::Internal(format!("match {} cannot start: {e}", match_doc._id))
         })?;
         let state_json = serde_json::to_string(&game).map_err(AppError::internal)?;
+        let host_elo = match_doc.seat_ratings().elos[0];
+        let joiner_elo = self.repo.get_rating(&user_id).await?.elo;
+        let player_elos = [host_elo, joiner_elo];
 
         let Some(joined) = self
             .repo
-            .claim_second_seat(invite_code, &user_id, &state_json)
+            .claim_second_seat(invite_code, &user_id, &state_json, player_elos)
             .await?
         else {
             // Lost a race: someone else (or this user, in another tab) got there first.
@@ -146,8 +189,37 @@ impl MatchManager {
             }
             return Err(AppError::Conflict("match is full".to_string()));
         };
-        self.start_joined_match(&joined, game).await?;
+        self.start_joined_match(&joined, game, player_elos).await?;
         Ok(joined)
+    }
+
+    /// Start a ranked PvP match between two players paired by matchmaking:
+    /// both seated, game running and its actor (and turn clock) started.
+    pub async fn create_matched_pvp(
+        &self,
+        p1_id: &str,
+        p1_elo: i32,
+        p2_id: &str,
+        p2_elo: i32,
+    ) -> Result<MatchDocument, AppError> {
+        let new_match = NewMatch {
+            players: vec![p1_id.to_string(), p2_id.to_string()],
+            game: GameState::new(p1_id, p2_id, RulesConfig::default()),
+            status: MatchStatus::Active,
+            mode: MatchMode::Pvp,
+            ai_profile: None,
+            player_elos: [p1_elo, p2_elo],
+        };
+        let match_doc = new_match.into_document()?;
+        self.repo.insert_match(&match_doc).await?;
+        // The match exists now, so report it even if its actor can't start yet:
+        // failing here would let the queue pair these players into a second match.
+        // The first socket connection spawns the actor instead.
+        if let Err(err) = self.handle_for(&match_doc._id).await {
+            tracing::warn!(match_id = %match_doc._id, error = %err, "ranked match saved but actor not started");
+        }
+        tracing::info!(match_id = %match_doc._id, p1_elo, p2_elo, "ranked match created");
+        Ok(match_doc)
     }
 
     async fn find_by_invite(&self, invite_code: &str) -> Result<MatchDocument, AppError> {
@@ -164,11 +236,13 @@ impl MatchManager {
         &self,
         joined: &MatchDocument,
         game: GameState,
+        player_elos: [i32; 2],
     ) -> Result<(), AppError> {
         let handle = self.handle_for(&joined._id).await?;
         let command = MatchCommand::PlayerJoined {
             players: joined.players.clone(),
             state: Box::new(game),
+            player_elos,
         };
         if handle.tx.send(command).await.is_err() {
             // The actor shut down; the next connection respawns it from the database.
@@ -193,7 +267,7 @@ impl MatchManager {
         let match_doc = self.load_match(match_id).await?;
         let seat = match_doc
             .seat_of(user_id)
-            .ok_or_else(|| AppError::Forbidden("not a player in this match".to_string()))?;
+            .ok_or_else(|| AppError::Forbidden(NOT_A_PLAYER.to_string()))?;
         Ok((match_doc, seat))
     }
 
@@ -237,6 +311,20 @@ impl MatchManager {
         );
         tokio::spawn(actor.run());
         Ok(handle)
+    }
+}
+
+#[async_trait]
+impl MatchCreator for MatchManager {
+    async fn start_ranked_match(
+        &self,
+        first: &QueuedPlayer,
+        second: &QueuedPlayer,
+    ) -> Result<String, AppError> {
+        let match_doc = self
+            .create_matched_pvp(&first.user_id, first.elo, &second.user_id, second.elo)
+            .await?;
+        Ok(match_doc._id)
     }
 }
 
@@ -291,21 +379,8 @@ fn random_code() -> String {
 
 fn random_ai_name() -> &'static str {
     const NAMES: &[&str] = &[
-        "Sandswift",
-        "Desert Fox",
-        "Oasis",
-        "Mirage",
-        "Palmfire",
-        "Sandstorm",
-        "Qamar",
-        "Najm",
-        "Falcon",
-        "Zafir",
-        "Rihan",
-        "Aseel",
-        "Layal",
-        "Dune",
-        "Sirocco",
+        "Tariq", "Layla", "Zaid", "Nour", "Kareem", "Yasmine", "Omar", "Salma", "Fares", "Rami",
+        "Dina", "Sami", "Maya", "Rayan", "Nadia", "Waleed", "Hana", "Joud", "Lina", "Bader",
     ];
     NAMES[thread_rng().gen_range(0..NAMES.len())]
 }
@@ -325,6 +400,9 @@ mod tests {
             winner: winner.map(str::to_string),
             mode: MatchMode::Pvai,
             ai_profile: Some("hard".into()),
+            elo_applied: false,
+            elo_deltas: None,
+            player_elos: None,
         }
     }
 

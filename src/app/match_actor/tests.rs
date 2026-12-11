@@ -9,11 +9,23 @@ use tokio::task::JoinHandle;
 
 const MATCH_ID: &str = "m1";
 
+mod chat;
+mod elo;
+
 #[derive(Debug, Clone)]
 struct SavedProgress {
     status: MatchStatus,
     winner: Option<String>,
     state: GameState,
+    elo: Option<EloSettlement>,
+}
+
+/// One `record_match_rating` call that reached the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RatingWrite {
+    user_id: String,
+    new_elo: i32,
+    won: bool,
 }
 
 #[derive(Default)]
@@ -21,6 +33,22 @@ struct MemoryStore {
     saves: Mutex<Vec<SavedProgress>>,
     /// Number of upcoming saves that fail, to simulate a database outage.
     failures_left: Mutex<u32>,
+    ratings: Mutex<HashMap<String, PlayerRating>>,
+    rating_writes: Mutex<Vec<RatingWrite>>,
+    /// Number of upcoming rating reads that fail.
+    rating_read_failures_left: Mutex<u32>,
+    /// Number of upcoming rating writes that fail.
+    rating_write_failures_left: Mutex<u32>,
+}
+
+/// Spend one simulated failure from `counter`, if any are left.
+fn take_failure(counter: &Mutex<u32>) -> Result<(), DbError> {
+    let mut left = counter.lock().unwrap();
+    if *left > 0 {
+        *left -= 1;
+        return Err(DbError::Duplicate);
+    }
+    Ok(())
 }
 
 impl MemoryStore {
@@ -34,6 +62,26 @@ impl MemoryStore {
     fn saves(&self) -> Vec<SavedProgress> {
         self.saves.lock().unwrap().clone()
     }
+
+    fn rating_writes(&self) -> Vec<RatingWrite> {
+        self.rating_writes.lock().unwrap().clone()
+    }
+
+    fn rating(&self, user_id: &str) -> Option<PlayerRating> {
+        self.ratings.lock().unwrap().get(user_id).cloned()
+    }
+
+    /// Seed a player's stored rating.
+    fn with_rating(self, user_id: &str, elo: i32, games_played: u32) -> Self {
+        let mut rating = PlayerRating::unrated(user_id, format!("name-{user_id}"));
+        rating.elo = elo;
+        rating.games_played = games_played;
+        self.ratings
+            .lock()
+            .unwrap()
+            .insert(user_id.to_string(), rating);
+        self
+    }
 }
 
 #[async_trait]
@@ -44,21 +92,51 @@ impl MatchStore for MemoryStore {
         status: MatchStatus,
         state_json: &str,
         winner: Option<&str>,
+        elo: Option<&EloSettlement>,
     ) -> Result<(), DbError> {
-        {
-            let mut failures_left = self.failures_left.lock().unwrap();
-            if *failures_left > 0 {
-                *failures_left -= 1;
-                return Err(DbError::Duplicate);
-            }
-        }
+        take_failure(&self.failures_left)?;
         let saved = SavedProgress {
             status,
             winner: winner.map(str::to_string),
             state: serde_json::from_str(state_json).unwrap(),
+            elo: elo.copied(),
         };
         self.saves.lock().unwrap().push(saved);
         Ok(())
+    }
+
+    async fn get_rating(&self, user_id: &str) -> Result<PlayerRating, DbError> {
+        take_failure(&self.rating_read_failures_left)?;
+        let stored = self.rating(user_id);
+        Ok(stored.unwrap_or_else(|| PlayerRating::unrated(user_id, format!("name-{user_id}"))))
+    }
+
+    async fn record_match_rating(
+        &self,
+        user_id: &str,
+        display_name: &str,
+        new_elo: i32,
+        won: bool,
+    ) -> Result<PlayerRating, DbError> {
+        take_failure(&self.rating_write_failures_left)?;
+        let mut ratings = self.ratings.lock().unwrap();
+        let rating = ratings
+            .entry(user_id.to_string())
+            .or_insert_with(|| PlayerRating::unrated(user_id, display_name.to_string()));
+        rating.elo = new_elo;
+        rating.display_name = display_name.to_string();
+        rating.games_played += 1;
+        if won {
+            rating.wins += 1;
+        } else {
+            rating.losses += 1;
+        }
+        self.rating_writes.lock().unwrap().push(RatingWrite {
+            user_id: user_id.to_string(),
+            new_elo,
+            won,
+        });
+        Ok(rating.clone())
     }
 }
 
@@ -79,9 +157,15 @@ async fn start_with_store(
     state: GameState,
     store: MemoryStore,
 ) -> Harness {
-    let match_doc = MatchDocument {
+    let match_doc = match_doc(mode, players, &state);
+    start_from_doc(match_doc, state, store).await
+}
+
+/// The stored document of a fresh match: no ratings recorded on it yet.
+fn match_doc(mode: MatchMode, players: &[&str], state: &GameState) -> MatchDocument {
+    MatchDocument {
         _id: MATCH_ID.to_string(),
-        status: status_for(&state),
+        status: status_for(state),
         players: players.iter().map(|p| p.to_string()).collect(),
         invite_code: "ABC123".to_string(),
         state_json: String::new(),
@@ -89,7 +173,13 @@ async fn start_with_store(
         winner: None,
         mode,
         ai_profile: None,
-    };
+        elo_applied: false,
+        elo_deltas: None,
+        player_elos: None,
+    }
+}
+
+async fn start_from_doc(match_doc: MatchDocument, state: GameState, store: MemoryStore) -> Harness {
     let (commands, rx) = mpsc::channel(16);
     let registry: Registry = Arc::new(RwLock::new(HashMap::new()));
     registry.write().await.insert(
@@ -262,12 +352,18 @@ async fn joining_player_starts_the_waiting_game() {
         .send(MatchCommand::PlayerJoined {
             players: vec!["u1".to_string(), "u2".to_string()],
             state: Box::new(game),
+            player_elos: [1300, 1250],
         })
         .await;
 
     let update = wire(host.recv().await.unwrap());
     assert_eq!(update["payload"]["state"]["status"], "InProgress");
     assert_eq!(update["payload"]["state"]["players"][1]["name"], "Player 2");
+    assert_eq!(update["payload"]["state"]["players"][1]["elo"], 1250);
+    assert_eq!(
+        update["payload"]["state"]["players"][1]["rank_tier"],
+        "Apprentice"
+    );
 }
 
 #[tokio::test(start_paused = true)]

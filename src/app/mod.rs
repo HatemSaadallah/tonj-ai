@@ -1,10 +1,14 @@
 pub mod auth;
 pub mod auto_move;
+pub mod chat;
 pub mod error;
 pub mod identity;
 pub mod match_actor;
 pub mod match_manager;
+pub mod matchmaking;
 pub mod oauth;
+pub mod profile;
+pub mod ranked;
 pub mod rate_limit;
 pub mod routes;
 pub mod state;

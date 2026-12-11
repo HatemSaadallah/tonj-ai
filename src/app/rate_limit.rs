@@ -250,10 +250,12 @@ mod tests {
 
     #[test]
     fn throttled_clients_stay_throttled_when_the_map_is_full() {
-        let mut limiter = RateLimiter::new(1.0, 0.0);
+        let mut limiter = RateLimiter::new(2.0, 0.0);
         let now = Instant::now();
         assert!(limiter.allow_at("attacker", now));
+        assert!(limiter.allow_at("attacker", now));
         assert!(!limiter.allow_at("attacker", now));
+        // Other keys still have 1 token remaining, so pruning evicts them before the throttled attacker.
         for i in 0..(MAX_BUCKETS + 50) {
             limiter.allow_at(&format!("k{i}"), now);
         }

@@ -3,6 +3,7 @@
 
 use crate::app::error::AppError;
 use crate::app::state::{AppState, UserId};
+use crate::infra::models::{PlayerTheme, User};
 use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -13,16 +14,21 @@ use time::Duration;
 pub const SESSION_COOKIE: &str = "tonj_session";
 pub const GUEST_COOKIE: &str = "tonj_guest";
 pub const OAUTH_STATE_COOKIE: &str = "tonj_oauth_state";
+/// Guests' saved theme, so it survives across visits without an account.
+pub const THEME_COOKIE: &str = "tonj_theme";
 
 const SESSION_MAX_AGE: Duration = Duration::days(crate::infra::db::SESSION_TTL_DAYS);
 const GUEST_MAX_AGE: Duration = Duration::days(30);
 const OAUTH_STATE_MAX_AGE: Duration = Duration::seconds(600);
+const THEME_MAX_AGE: Duration = Duration::days(365);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedIdentity {
     pub user_id: String,
     pub authenticated: bool,
     pub email: Option<String>,
+    /// From the user's profile when signed in, else from the guest's theme cookie.
+    pub theme: PlayerTheme,
 }
 
 /// The caller's identity: a valid, unexpired session wins over a guest cookie.
@@ -39,6 +45,7 @@ pub async fn resolve_identity(
         user_id,
         authenticated: false,
         email: None,
+        theme: guest_theme(jar),
     }))
 }
 
@@ -59,10 +66,23 @@ async fn session_identity(
         return Ok(None);
     };
     Ok(Some(ResolvedIdentity {
+        theme: profile_theme(&user),
         user_id: user._id,
         authenticated: true,
         email: Some(user.email),
     }))
+}
+
+/// The user's saved theme; anything unrecognised in the database means the default.
+fn profile_theme(user: &User) -> PlayerTheme {
+    PlayerTheme::from_str_opt(&user.theme).unwrap_or_default()
+}
+
+/// A guest's theme from its cookie; missing or unknown values mean the default.
+pub fn guest_theme(jar: &CookieJar) -> PlayerTheme {
+    jar.get(THEME_COOKIE)
+        .and_then(|cookie| PlayerTheme::from_str_opt(cookie.value()))
+        .unwrap_or_default()
 }
 
 pub fn session_id(jar: &CookieJar) -> Option<String> {
@@ -118,6 +138,15 @@ pub fn oauth_state_cookie(state: &AppState, oauth_state: &str) -> Cookie<'static
         oauth_state.to_string(),
         state.config.cookie_secure,
         OAUTH_STATE_MAX_AGE,
+    )
+}
+
+pub fn theme_cookie(state: &AppState, theme: PlayerTheme) -> Cookie<'static> {
+    base_cookie(
+        THEME_COOKIE,
+        theme.as_str().to_string(),
+        state.config.cookie_secure,
+        THEME_MAX_AGE,
     )
 }
 
@@ -220,6 +249,43 @@ mod tests {
         assert_eq!(cookie.max_age(), Some(Duration::days(30)));
         assert_eq!(SESSION_MAX_AGE, Duration::days(7));
         assert_eq!(OAUTH_STATE_MAX_AGE, Duration::seconds(600));
+    }
+
+    fn jar_with(cookie_header: &str) -> CookieJar {
+        let mut headers = HeaderMap::new();
+        headers.insert(COOKIE, cookie_header.parse().unwrap());
+        CookieJar::from_headers(&headers)
+    }
+
+    #[test]
+    fn guest_theme_comes_from_a_valid_theme_cookie() {
+        let jar = jar_with(&format!("{THEME_COOKIE}=oasis"));
+        assert_eq!(guest_theme(&jar), PlayerTheme::Oasis);
+    }
+
+    #[test]
+    fn missing_or_unknown_theme_cookie_means_velvet() {
+        assert_eq!(guest_theme(&CookieJar::new()), PlayerTheme::Velvet);
+        let jar = jar_with(&format!("{THEME_COOKIE}=neon"));
+        assert_eq!(guest_theme(&jar), PlayerTheme::Velvet);
+    }
+
+    #[test]
+    fn unknown_stored_profile_theme_means_velvet() {
+        let user = User {
+            _id: "u1".into(),
+            email: "a@b.c".into(),
+            password_hash: None,
+            google_id: None,
+            created_at: Utc::now(),
+            theme: "Crimson".into(),
+        };
+        assert_eq!(profile_theme(&user), PlayerTheme::Velvet);
+        let user = User {
+            theme: "crimson".into(),
+            ..user
+        };
+        assert_eq!(profile_theme(&user), PlayerTheme::Crimson);
     }
 
     #[test]

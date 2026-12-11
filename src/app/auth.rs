@@ -2,10 +2,13 @@
 
 use crate::app::error::{ApiJson, AppError};
 use crate::app::identity::{
-    mint_guest, removal_cookie, resolve_identity, session_id, start_session, SESSION_COOKIE,
+    guest_theme, mint_guest, removal_cookie, resolve_identity, session_id, start_session,
+    SESSION_COOKIE,
 };
+use crate::app::ranked::RatingSummary;
 use crate::app::rate_limit::{client_ip, Endpoint};
 use crate::app::state::{AppState, AuthRequest};
+use crate::infra::models::{rating_display_name, PlayerRating, PlayerTheme};
 use argon2::password_hash::{self, SaltString};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::extract::{ConnectInfo, State};
@@ -14,6 +17,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use axum_extra::extract::cookie::{CookieJar, PrivateCookieJar};
 use rand::thread_rng;
+use serde::Serialize;
 use serde_json::json;
 use std::net::SocketAddr;
 use std::ops::RangeInclusive;
@@ -21,6 +25,27 @@ use std::ops::RangeInclusive;
 const PASSWORD_LENGTH: RangeInclusive<usize> = 8..=128;
 /// RFC 5321 limit on a forward path.
 const MAX_EMAIL_LENGTH: usize = 254;
+
+/// `GET /api/auth/me` body.
+#[derive(Debug, Serialize)]
+struct MeBody {
+    user_id: String,
+    email: Option<String>,
+    theme: PlayerTheme,
+    #[serde(flatten)]
+    rating: RatingSummary,
+}
+
+/// `GET /api/guest` body.
+#[derive(Debug, Serialize)]
+struct GuestBody {
+    guest_id: String,
+    authenticated: bool,
+    email: Option<String>,
+    theme: PlayerTheme,
+    #[serde(flatten)]
+    rating: RatingSummary,
+}
 
 /// Spend a rate-limit token for `endpoint` from the caller's IP.
 pub async fn check_rate_limit(
@@ -160,7 +185,14 @@ pub async fn me(
         .await?
         .filter(|identity| identity.authenticated)
         .ok_or(AppError::Unauthorized)?;
-    Ok(Json(json!({ "user_id": identity.user_id, "email": identity.email })).into_response())
+    let rating = state.db.get_rating(&identity.user_id).await?;
+    let body = MeBody {
+        user_id: identity.user_id,
+        email: identity.email,
+        theme: identity.theme,
+        rating: RatingSummary::from(&rating),
+    };
+    Ok(Json(body).into_response())
 }
 
 /// The caller's identity, creating an encrypted guest cookie when there is none.
@@ -170,15 +202,26 @@ pub async fn guest(
     private_jar: PrivateCookieJar,
 ) -> Result<Response, AppError> {
     if let Some(identity) = resolve_identity(&state, &jar, &private_jar).await? {
-        let body = json!({
-            "guest_id": identity.user_id,
-            "authenticated": identity.authenticated,
-            "email": identity.email,
-        });
+        let rating = state.db.get_rating(&identity.user_id).await?;
+        let body = GuestBody {
+            guest_id: identity.user_id,
+            authenticated: identity.authenticated,
+            email: identity.email,
+            theme: identity.theme,
+            rating: RatingSummary::from(&rating),
+        };
         return Ok(Json(body).into_response());
     }
     let (guest_id, private_jar) = mint_guest(&state, private_jar);
-    let body = json!({ "guest_id": guest_id, "authenticated": false, "email": null });
+    // A guest minted just now has never played, so no database lookup is needed.
+    let rating = PlayerRating::unrated(&guest_id, rating_display_name(&guest_id, None));
+    let body = GuestBody {
+        rating: RatingSummary::from(&rating),
+        guest_id,
+        authenticated: false,
+        email: None,
+        theme: guest_theme(&jar),
+    };
     Ok((private_jar, Json(body)).into_response())
 }
 

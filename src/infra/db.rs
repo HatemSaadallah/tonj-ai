@@ -1,10 +1,15 @@
 use crate::app::state::AppConfig;
-use crate::infra::models::{MatchDocument, MatchStatus, Session, User};
+use crate::infra::models::{
+    default_theme, rating_display_name, EloSettlement, MatchDocument, MatchStatus, PlayerRating,
+    PlayerTheme, Session, User,
+};
 use chrono::{Duration, Utc};
 use futures::TryStreamExt;
 use mongodb::bson::{doc, to_bson, Bson, Document};
 use mongodb::error::{ErrorKind, WriteFailure};
-use mongodb::options::{ClientOptions, FindOneAndUpdateOptions, IndexOptions, ReturnDocument};
+use mongodb::options::{
+    ClientOptions, FindOneAndUpdateOptions, FindOptions, IndexOptions, ReturnDocument,
+};
 use mongodb::{Client, Collection, Database, IndexModel};
 use thiserror::Error;
 use uuid::Uuid;
@@ -23,6 +28,8 @@ pub enum DbError {
     Mongo(#[from] mongodb::error::Error),
     #[error("bson encoding error: {0}")]
     Bson(#[from] mongodb::bson::ser::Error),
+    #[error("upsert of {0} returned no document")]
+    UpsertReturnedNothing(String),
 }
 
 impl DbError {
@@ -58,6 +65,7 @@ pub struct MongoRepo {
     pub users: Collection<User>,
     pub sessions: Collection<Session>,
     pub matches: Collection<MatchDocument>,
+    pub ratings: Collection<PlayerRating>,
 }
 
 /// chrono timestamps are stored as RFC 3339 strings, which are fixed-width down
@@ -74,20 +82,35 @@ fn unique() -> IndexOptions {
     IndexOptions::builder().unique(true).build()
 }
 
+/// Best first; among equal ratings, the more experienced player ranks higher.
+fn leaderboard_order() -> Document {
+    doc! { "elo": -1, "games_played": -1 }
+}
+
+/// Only players who have finished a match appear on the leaderboard.
+fn ranked_players() -> Document {
+    doc! { "games_played": { "$gte": 1 } }
+}
+
 impl MongoRepo {
     pub async fn connect(config: &AppConfig) -> anyhow::Result<Self> {
         let mut client_options = ClientOptions::parse(&config.mongo_uri).await?;
         client_options.app_name = Some("tonj".to_string());
         let client = Client::with_options(client_options)?;
-        let db = client.database(&config.mongo_db);
-        let repo = Self {
+        let repo = Self::from_database(client.database(&config.mongo_db));
+        repo.ensure_indexes().await?;
+        Ok(repo)
+    }
+
+    /// Collections over `db`, without touching the server (the driver connects lazily).
+    pub fn from_database(db: Database) -> Self {
+        Self {
             users: db.collection::<User>("users"),
             sessions: db.collection::<Session>("sessions"),
             matches: db.collection::<MatchDocument>("matches"),
+            ratings: db.collection::<PlayerRating>("ratings"),
             db,
-        };
-        repo.ensure_indexes().await?;
-        Ok(repo)
+        }
     }
 
     async fn ensure_indexes(&self) -> Result<(), DbError> {
@@ -110,6 +133,9 @@ impl MongoRepo {
         self.sessions
             .create_index(index(doc! { "expires_at": 1 }, None), None)
             .await?;
+        self.ratings
+            .create_index(index(leaderboard_order(), None), None)
+            .await?;
         Ok(())
     }
 
@@ -126,6 +152,7 @@ impl MongoRepo {
             password_hash: Some(password_hash.to_string()),
             google_id: None,
             created_at: Utc::now(),
+            theme: default_theme(),
         };
         self.users
             .insert_one(&user, None)
@@ -136,6 +163,21 @@ impl MongoRepo {
 
     pub async fn find_user_by_id(&self, user_id: &str) -> Result<Option<User>, DbError> {
         Ok(self.users.find_one(doc! { "_id": user_id }, None).await?)
+    }
+
+    pub async fn update_user_theme(
+        &self,
+        user_id: &str,
+        theme: PlayerTheme,
+    ) -> Result<(), DbError> {
+        self.users
+            .update_one(
+                doc! { "_id": user_id },
+                doc! { "$set": { "theme": theme.as_str() } },
+                None,
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn find_user_by_email(&self, email: &str) -> Result<Option<User>, DbError> {
@@ -209,6 +251,7 @@ impl MongoRepo {
             password_hash: None,
             google_id: Some(google_id.to_string()),
             created_at: Utc::now(),
+            theme: default_theme(),
         };
         match self
             .users
@@ -261,22 +304,29 @@ impl MongoRepo {
         Ok(())
     }
 
-    /// Persist game progress without touching the seat list.
+    /// Persist game progress without touching the seat list. A rating
+    /// settlement is written in the same update as the result it belongs to.
     pub async fn update_match_progress(
         &self,
         match_id: &str,
         status: MatchStatus,
         state_json: &str,
         winner: Option<&str>,
+        elo: Option<&EloSettlement>,
     ) -> Result<(), DbError> {
-        let update = doc! { "$set": {
+        let mut fields = doc! {
             "status": status.as_str(),
             "state_json": state_json,
             "winner": winner,
             "updated_at": timestamp_now()?,
-        } };
+        };
+        if let Some(settlement) = elo {
+            fields.insert("elo_applied", true);
+            fields.insert("elo_deltas", settlement.deltas.to_vec());
+            fields.insert("player_elos", settlement.player_elos.to_vec());
+        }
         self.matches
-            .update_one(doc! { "_id": match_id }, update, None)
+            .update_one(doc! { "_id": match_id }, doc! { "$set": fields }, None)
             .await?;
         Ok(())
     }
@@ -289,6 +339,7 @@ impl MongoRepo {
         invite_code: &str,
         user_id: &str,
         updated_state_json: &str,
+        player_elos: [i32; 2],
     ) -> Result<Option<MatchDocument>, DbError> {
         let filter = doc! {
             "invite_code": invite_code,
@@ -302,6 +353,7 @@ impl MongoRepo {
             "$set": {
                 "status": MatchStatus::Active.as_str(),
                 "state_json": updated_state_json,
+                "player_elos": player_elos.to_vec(),
                 "updated_at": timestamp_now()?,
             },
         };
@@ -334,5 +386,195 @@ impl MongoRepo {
             .matches
             .find_one(doc! { "invite_code": code }, None)
             .await?)
+    }
+
+    /// The user's leaderboard name, from their account email when they have one.
+    pub async fn display_name_for(&self, user_id: &str) -> Result<String, DbError> {
+        let user = self.find_user_by_id(user_id).await?;
+        let email = user.as_ref().map(|user| user.email.as_str());
+        Ok(rating_display_name(user_id, email))
+    }
+
+    /// The user's rating; players who never finished a match get the default
+    /// rating, without anything being written.
+    pub async fn get_rating(&self, user_id: &str) -> Result<PlayerRating, DbError> {
+        if let Some(rating) = self.ratings.find_one(doc! { "_id": user_id }, None).await? {
+            return Ok(rating);
+        }
+        let display_name = self.display_name_for(user_id).await?;
+        Ok(PlayerRating::unrated(user_id, display_name))
+    }
+
+    /// Count one finished match towards the user's record and set their new rating,
+    /// creating the record on their first match. One atomic update.
+    pub async fn record_match_rating(
+        &self,
+        user_id: &str,
+        display_name: &str,
+        new_elo: i32,
+        won: bool,
+    ) -> Result<PlayerRating, DbError> {
+        let (wins, losses) = if won { (1, 0) } else { (0, 1) };
+        let update = doc! {
+            "$set": {
+                "elo": new_elo,
+                "display_name": display_name,
+                "updated_at": timestamp_now()?,
+            },
+            "$inc": { "games_played": 1, "wins": wins, "losses": losses },
+        };
+        let options = FindOneAndUpdateOptions::builder()
+            .upsert(true)
+            .return_document(ReturnDocument::After)
+            .build();
+        self.ratings
+            .find_one_and_update(doc! { "_id": user_id }, update, options)
+            .await?
+            .ok_or_else(|| DbError::UpsertReturnedNothing(format!("rating {user_id}")))
+    }
+
+    /// The best `limit` players who have finished at least one match.
+    pub async fn top_ratings(&self, limit: i64) -> Result<Vec<PlayerRating>, DbError> {
+        let options = FindOptions::builder()
+            .sort(leaderboard_order())
+            .limit(limit)
+            .build();
+        let cursor = self.ratings.find(ranked_players(), options).await?;
+        Ok(cursor.try_collect().await?)
+    }
+
+    /// Leaderboard position of a rating: one plus the number of ranked players
+    /// ahead of it in [`leaderboard_order`]. Exact ties share a position.
+    pub async fn rank_of_rating(&self, elo: i32, games_played: u32) -> Result<u64, DbError> {
+        let mut filter = ranked_players();
+        filter.insert(
+            "$or",
+            vec![
+                doc! { "elo": { "$gt": elo } },
+                doc! { "elo": elo, "games_played": { "$gt": games_played } },
+            ],
+        );
+        let ahead = self.ratings.count_documents(filter, None).await?;
+        Ok(ahead + 1)
+    }
+}
+
+/// Against a real MongoDB: `TONJ_TEST_MONGO_URI=mongodb://127.0.0.1:27017 cargo test -- --ignored`.
+/// Each run uses its own throwaway database and drops it afterwards.
+#[cfg(test)]
+mod mongo_tests {
+    use super::*;
+    use crate::domain::elo::DEFAULT_ELO;
+    use crate::infra::models::MatchMode;
+
+    async fn scratch_repo() -> MongoRepo {
+        let uri = std::env::var("TONJ_TEST_MONGO_URI").expect("TONJ_TEST_MONGO_URI is set");
+        let client = Client::with_options(ClientOptions::parse(&uri).await.unwrap()).unwrap();
+        let name = format!("tonj_test_{}", Uuid::new_v4().simple());
+        let repo = MongoRepo::from_database(client.database(&name));
+        repo.ensure_indexes().await.unwrap();
+        repo
+    }
+
+    fn waiting_match(host: &str) -> MatchDocument {
+        MatchDocument {
+            _id: Uuid::new_v4().to_string(),
+            status: MatchStatus::Waiting,
+            players: vec![host.to_string()],
+            invite_code: Uuid::new_v4().simple().to_string(),
+            state_json: "{}".to_string(),
+            updated_at: Utc::now(),
+            winner: None,
+            mode: MatchMode::Pvp,
+            ai_profile: None,
+            elo_applied: false,
+            elo_deltas: None,
+            player_elos: Some([1250, DEFAULT_ELO]),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MongoDB at TONJ_TEST_MONGO_URI"]
+    async fn ratings_round_trip_through_mongodb() {
+        let repo = scratch_repo().await;
+        let user = repo.create_user("layla@example.com", "hash").await.unwrap();
+
+        let unrated = repo.get_rating(&user._id).await.unwrap();
+        assert_eq!((unrated.elo, unrated.games_played), (DEFAULT_ELO, 0));
+        assert_eq!(unrated.display_name, "layla");
+        assert_eq!(repo.ratings.count_documents(None, None).await.unwrap(), 0);
+
+        repo.record_match_rating(&user._id, "layla", 1220, true)
+            .await
+            .unwrap();
+        let after_two = repo
+            .record_match_rating(&user._id, "layla", 1201, false)
+            .await
+            .unwrap();
+        assert_eq!(after_two.elo, 1201);
+        assert_eq!(
+            (after_two.games_played, after_two.wins, after_two.losses),
+            (2, 1, 1)
+        );
+        assert_eq!(repo.get_rating(&user._id).await.unwrap(), after_two);
+
+        repo.record_match_rating("guest-a", "Guest A", 1400, true)
+            .await
+            .unwrap();
+        repo.record_match_rating("guest-b", "Guest B", 1201, true)
+            .await
+            .unwrap();
+        let top: Vec<String> = repo
+            .top_ratings(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|rating| rating._id)
+            .collect();
+        assert_eq!(
+            top,
+            vec!["guest-a".to_string(), user._id.clone(), "guest-b".into()]
+        );
+        assert_eq!(repo.rank_of_rating(1400, 1).await.unwrap(), 1);
+        assert_eq!(repo.rank_of_rating(1201, 2).await.unwrap(), 2);
+        assert_eq!(repo.rank_of_rating(1201, 1).await.unwrap(), 3);
+
+        repo.db.drop(None).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MongoDB at TONJ_TEST_MONGO_URI"]
+    async fn match_ratings_round_trip_through_mongodb() {
+        let repo = scratch_repo().await;
+        let waiting = waiting_match("host");
+        repo.insert_match(&waiting).await.unwrap();
+
+        let joined = repo
+            .claim_second_seat(&waiting.invite_code, "joiner", "{}", [1250, 1310])
+            .await
+            .unwrap()
+            .expect("seat claimed");
+        assert_eq!(joined.player_elos, Some([1250, 1310]));
+        assert!(!joined.elo_applied);
+
+        let settlement = EloSettlement {
+            deltas: [-14, 14],
+            player_elos: [1236, 1324],
+        };
+        repo.update_match_progress(
+            &waiting._id,
+            MatchStatus::Finished,
+            "{}",
+            Some("joiner"),
+            Some(&settlement),
+        )
+        .await
+        .unwrap();
+        let finished = repo.get_match(&waiting._id).await.unwrap().unwrap();
+        assert!(finished.elo_applied);
+        assert_eq!(finished.elo_deltas, Some([-14, 14]));
+        assert_eq!(finished.player_elos, Some([1236, 1324]));
+
+        repo.db.drop(None).await.unwrap();
     }
 }
