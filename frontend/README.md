@@ -29,14 +29,23 @@ http://localhost:3001 and proxies to the `backend-dev` container.
 
 ## Layout
 
+Imports use the `@/` alias for `src/` (set in `vite.config.ts` and `tsconfig.app.json`);
+only files in the same folder import each other with `./`.
+
 | Path | What it holds |
 |---|---|
-| `src/pages/` | `Login`, `Dashboard` (create or join a match), `Match` (the game screen) |
-| `src/components/game-board/` | Board, player areas, centre piles, drag-and-drop, card animations, turn timer |
-| `src/useMatchSocket.ts` | WebSocket client: sends `play_move` / `resign` / `ping`, applies `match_state` / `match_update` |
-| `src/api.ts` | REST calls (auth, guest, matches) |
-| `src/game-types.ts`, `src/moves.ts`, `src/legal-moves.ts` | Game state and move types, client-side legal-move hints |
-| `src/state-diff.ts`, `src/sounds.ts` | Animating state changes, sound effects |
+| `src/main.tsx`, `src/App.tsx` | Entry point (imports the stylesheets in cascade order) and routes |
+| `src/engine/` | Pure game logic: state and move types (`types.ts`), move builders, client-side legal-move hints, state diffing for animations |
+| `src/services/` | Browser and network I/O: REST client (`api.ts`), table theme, sound effects |
+| `src/shared/` | Pieces used by more than one feature: `components/` (card face, brand, avatar, rules, theme picker), `hooks/`, `utils/` |
+| `src/features/auth/` | `LoginPage` |
+| `src/features/lobby/` | `DashboardPage` (create or join a match, ranked queue, leaderboard) |
+| `src/features/match/` | `MatchPage`, the WebSocket client `hooks/useMatchSocket.ts` (sends `play_move` / `resign` / `ping`, applies `match_state` / `match_update`), match chrome in `components/` |
+| `src/features/match/board/` | Board, player areas, centre piles, flying-card overlay; `hooks/` holds drag-and-drop, card animations and the turn timer |
+| `src/styles/` | `index.css` (design tokens and primitives), `pages.css`, `parlour-social.css` |
+
+Naming: PascalCase for components, camelCase for hooks and other modules, kebab-case for CSS.
+A feature may import from `engine`, `services` and `shared`, but not from another feature.
 
 The server is authoritative: client-side legal-move checks only drive the UI, and every move
 is validated by the backend.

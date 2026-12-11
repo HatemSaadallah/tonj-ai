@@ -1,0 +1,1670 @@
+/* ==========================================================================
+   Tonj — "Velvet & Brass Levantine Card Parlour"
+   Design tokens, base, shared primitives, felt table, cards and motion.
+   Page and modal layout lives in pages.css and consumes these tokens.
+
+   Themes: `:root` is Velvet & Brass. `[data-theme="…"]` blocks below override the
+   palette tokens only. Translucent colours are written as `rgba(var(--x-rgb), a)`,
+   so every theme supplies the `*-rgb` triplets alongside its hex values.
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* Typography */
+  --font-display: 'Cinzel', Georgia, serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Backdrop */
+  --bg-obsidian: #050b09;
+  --bg-parlour: #081310;
+  --bg-haze: #0c1c17;
+
+  /* Surface triplets (panels, glass, inputs) from deepest to most raised */
+  --surface-abyss-rgb: 3, 8, 6;
+  --surface-low-rgb: 6, 14, 12;
+  --surface-deep-rgb: 8, 19, 16;
+  --surface-rgb: 10, 21, 18;
+  --surface-glass-rgb: 12, 26, 22;
+  --surface-hi-rgb: 15, 31, 26;
+  --surface-raised-rgb: 17, 42, 34;
+
+  /* Felt Table */
+  --felt-center: #116245;
+  --felt-mid: #0b4933;
+  --felt-deep: #062f21;
+  --felt-rgb: 17, 98, 69;
+  --felt-deep-rgb: 6, 47, 33;
+  --felt-abyss-rgb: 4, 38, 26;
+  --felt-shade-rgb: 3, 18, 13;
+  --table-rail-outer: #1d1610;
+  --table-rail-inner: #2c2015;
+
+  /* Brushed Brass & Gold (the theme accent; hex scale + matching triplets) */
+  --gold-100: #fbf0cf;
+  --gold-200: #ecd18a;
+  --gold-300: #e2be62;
+  --gold-400: #d4af37;
+  --gold-500: #ad8724;
+  --gold-600: #6d5213;
+  --accent-pale-rgb: 251, 240, 207;
+  --accent-soft-rgb: 236, 209, 138;
+  --accent-hi-rgb: 226, 190, 98;
+  --accent-rgb: 212, 175, 55;
+  --accent-deep-rgb: 173, 135, 36;
+  --accent-deeper-rgb: 145, 110, 25;
+  --accent-dark-rgb: 109, 82, 19;
+  /* Ink that sits on a solid accent fill (brass buttons, badges). */
+  --on-accent: #22180a;
+
+  /* Primary (felt-toned) buttons and the positive glow around live/legal elements */
+  --btn-top: #137d57;
+  --btn-mid: #047857;
+  --btn-bottom: #0b5a3e;
+  --btn-hover-top: #169165;
+  --btn-hover-bottom: #0d6a49;
+  --btn-rgb: 4, 120, 87;
+  --glow-rgb: 16, 185, 129;
+
+  /* Derived surfaces and borders follow the triplets above. */
+  --surface-panel: rgba(var(--surface-rgb), 0.88);
+  --surface-elevated: rgba(var(--surface-hi-rgb), 0.94);
+  --surface-input: rgba(var(--surface-low-rgb), 0.85);
+  --surface-glass: rgba(var(--surface-glass-rgb), 0.72);
+  --felt-slot: rgba(var(--felt-shade-rgb), 0.36);
+  --border-brass: rgba(var(--accent-rgb), 0.24);
+  --border-brass-strong: rgba(var(--accent-rgb), 0.52);
+  --border-subtle: rgba(var(--accent-soft-rgb), 0.12);
+
+  /* Semantic & Playing Card Ink */
+  --ivory-top: #fdfbf5;
+  --ivory-mid: #f7f1e3;
+  --ivory-edge: #dfd5bf;
+  --ink-crimson: #b91c2e;
+  --ink-obsidian: #151a24;
+
+  --deck-sapphire-1: #1a3f7a;
+  --deck-sapphire-2: #0d2144;
+  --deck-burgundy-1: #7a1830;
+  --deck-burgundy-2: #410b19;
+
+  --emerald-500: #10b981;
+  --emerald-600: #059669;
+  --emerald-700: #047857;
+  --amber-500: #f59e0b;
+  --crimson-500: #e11d48;
+  --crimson-600: #be123c;
+
+  /* Text */
+  --text-primary: #f7f3e8;
+  --text-secondary: #c4beae;
+  --text-muted: #8a8679;
+
+  /* Elevation & Glows */
+  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.42), 0 1px 1px rgba(0, 0, 0, 0.28);
+  --shadow-card-hover: 0 8px 18px rgba(0, 0, 0, 0.5), 0 0 0 1.5px rgba(var(--accent-hi-rgb), 0.55);
+  --shadow-card-selected: 0 12px 24px rgba(0, 0, 0, 0.55), 0 0 0 2.5px var(--gold-300), 0 0 22px rgba(var(--accent-rgb), 0.5);
+  --shadow-card-flight: 0 22px 36px rgba(0, 0, 0, 0.58), 0 6px 14px rgba(0, 0, 0, 0.35);
+  --shadow-table: 0 24px 64px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(var(--accent-soft-rgb), 0.22), inset 0 0 60px rgba(0, 0, 0, 0.42);
+  --shadow-panel: 0 16px 40px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(var(--accent-soft-rgb), 0.12);
+  --shadow-modal: 0 28px 80px rgba(0, 0, 0, 0.72), 0 0 0 1px var(--border-brass-strong);
+
+  /* Motion */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.9, 0.3, 1);
+  --dur-fast: 140ms;
+  --dur-med: 240ms;
+  --dur-flight: 350ms;
+
+  /* True 5:7 Card Geometry (Desktop 1366x768+ fit in 100dvh) */
+  --card-h: clamp(70px, 10.4vh, 98px);
+  --card-w: calc(var(--card-h) * 5 / 7);
+  --card-radius: 7px;
+  --pile-gap: clamp(6px, 0.85vh, 10px);
+  --fan-offset: clamp(22px, 2.5vw, 34px);
+  --hud-h: 52px;
+}
+
+/* ---- Midnight Royal: sapphire-indigo felt, platinum & champagne trim, ebony rail ---- */
+[data-theme='midnight'] {
+  --bg-obsidian: #03060d;
+  --bg-parlour: #070d1a;
+  --bg-haze: #0c1729;
+
+  --surface-abyss-rgb: 3, 6, 12;
+  --surface-low-rgb: 6, 11, 22;
+  --surface-deep-rgb: 8, 14, 27;
+  --surface-rgb: 10, 17, 33;
+  --surface-glass-rgb: 12, 21, 40;
+  --surface-hi-rgb: 15, 26, 47;
+  --surface-raised-rgb: 20, 36, 64;
+
+  --felt-center: #173a63;
+  --felt-mid: #102a4b;
+  --felt-deep: #0a1d36;
+  --felt-rgb: 23, 58, 99;
+  --felt-deep-rgb: 10, 29, 54;
+  --felt-abyss-rgb: 7, 21, 41;
+  --felt-shade-rgb: 3, 10, 22;
+  --table-rail-outer: #14100d;
+  --table-rail-inner: #241b15;
+
+  --gold-100: #f7f3ea;
+  --gold-200: #ece0bd;
+  --gold-300: #e2c792;
+  --gold-400: #cbd5e1;
+  --gold-500: #94a3b8;
+  --gold-600: #4b5a70;
+  --accent-pale-rgb: 247, 243, 234;
+  --accent-soft-rgb: 236, 224, 189;
+  --accent-hi-rgb: 226, 199, 146;
+  --accent-rgb: 203, 213, 225;
+  --accent-deep-rgb: 148, 163, 184;
+  --accent-deeper-rgb: 110, 124, 146;
+  --accent-dark-rgb: 75, 90, 112;
+  --on-accent: #0e1626;
+
+  --btn-top: #2a5d9c;
+  --btn-mid: #1f4c86;
+  --btn-bottom: #163a6a;
+  --btn-hover-top: #326db4;
+  --btn-hover-bottom: #1b467d;
+  --btn-rgb: 22, 58, 106;
+  --glow-rgb: 130, 176, 255;
+
+  --deck-sapphire-1: #4a3c8c;
+  --deck-sapphire-2: #211a48;
+}
+
+/* ---- Damascus Crimson: burgundy velvet felt, antique rose-gold trim, espresso rail ---- */
+[data-theme='crimson'] {
+  --bg-obsidian: #090408;
+  --bg-parlour: #130910;
+  --bg-haze: #22101c;
+
+  --surface-abyss-rgb: 6, 3, 6;
+  --surface-low-rgb: 13, 7, 12;
+  --surface-deep-rgb: 17, 9, 15;
+  --surface-rgb: 22, 11, 19;
+  --surface-glass-rgb: 27, 13, 23;
+  --surface-hi-rgb: 33, 16, 28;
+  --surface-raised-rgb: 46, 22, 37;
+
+  --felt-center: #64192b;
+  --felt-mid: #4c1221;
+  --felt-deep: #340a16;
+  --felt-rgb: 100, 25, 43;
+  --felt-deep-rgb: 52, 10, 22;
+  --felt-abyss-rgb: 40, 8, 17;
+  --felt-shade-rgb: 22, 4, 10;
+  --table-rail-outer: #1a0e0a;
+  --table-rail-inner: #2f1a12;
+
+  --gold-100: #fdeee2;
+  --gold-200: #f3c9a8;
+  --gold-300: #ecb892;
+  --gold-400: #e6a87c;
+  --gold-500: #b77a52;
+  --gold-600: #6c4029;
+  --accent-pale-rgb: 253, 238, 226;
+  --accent-soft-rgb: 243, 201, 168;
+  --accent-hi-rgb: 236, 184, 146;
+  --accent-rgb: 230, 168, 124;
+  --accent-deep-rgb: 183, 122, 82;
+  --accent-deeper-rgb: 146, 93, 60;
+  --accent-dark-rgb: 108, 64, 41;
+  --on-accent: #2a110c;
+
+  --btn-top: #8c2b41;
+  --btn-mid: #702034;
+  --btn-bottom: #521626;
+  --btn-hover-top: #a1334c;
+  --btn-hover-bottom: #5f1a2c;
+  --btn-rgb: 92, 22, 40;
+  --glow-rgb: 243, 170, 140;
+
+  /* A damask-green back keeps the second deck readable on burgundy felt. */
+  --deck-burgundy-1: #2d4b3f;
+  --deck-burgundy-2: #132a21;
+}
+
+/* ---- Desert Oasis: turquoise-teal felt, burnished copper-amber trim, cedar rail ---- */
+[data-theme='oasis'] {
+  --bg-obsidian: #0a0705;
+  --bg-parlour: #14100b;
+  --bg-haze: #221a12;
+
+  --surface-abyss-rgb: 7, 5, 3;
+  --surface-low-rgb: 14, 10, 7;
+  --surface-deep-rgb: 19, 14, 10;
+  --surface-rgb: 24, 18, 13;
+  --surface-glass-rgb: 29, 22, 16;
+  --surface-hi-rgb: 35, 27, 19;
+  --surface-raised-rgb: 48, 36, 26;
+
+  --felt-center: #115e63;
+  --felt-mid: #0c474d;
+  --felt-deep: #083238;
+  --felt-rgb: 17, 94, 99;
+  --felt-deep-rgb: 8, 50, 56;
+  --felt-abyss-rgb: 6, 38, 43;
+  --felt-shade-rgb: 3, 21, 24;
+  --table-rail-outer: #22140b;
+  --table-rail-inner: #3a2414;
+
+  --gold-100: #fdecd4;
+  --gold-200: #f5c182;
+  --gold-300: #eba763;
+  --gold-400: #e09145;
+  --gold-500: #b06a2b;
+  --gold-600: #6a3d15;
+  --accent-pale-rgb: 253, 236, 212;
+  --accent-soft-rgb: 245, 193, 130;
+  --accent-hi-rgb: 235, 167, 99;
+  --accent-rgb: 224, 145, 69;
+  --accent-deep-rgb: 176, 106, 43;
+  --accent-deeper-rgb: 140, 82, 31;
+  --accent-dark-rgb: 106, 61, 21;
+  --on-accent: #2a1606;
+
+  --btn-top: #17817f;
+  --btn-mid: #106b6c;
+  --btn-bottom: #0a4f53;
+  --btn-hover-top: #1b9693;
+  --btn-hover-bottom: #0d5e62;
+  --btn-rgb: 9, 72, 75;
+  --glow-rgb: 82, 214, 204;
+}
+
+/* Short desktop / landscape tablet: smaller cards, and the page may scroll. */
+@media (max-height: 690px), (min-width: 641px) and (max-width: 1023px) {
+  :root {
+    --card-h: clamp(64px, 9.6vh, 84px);
+  }
+}
+
+/* Phones: cards are sized from the width so four columns always fit. */
+@media (max-width: 640px) {
+  :root {
+    --card-w: clamp(46px, 14vw, 60px);
+    --card-h: calc(var(--card-w) * 7 / 5);
+    --card-radius: 5.5px;
+    --pile-gap: 5px;
+    --fan-offset: 20px;
+  }
+}
+
+/* ==========================================================================
+   Base
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--bg-obsidian);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background:
+    radial-gradient(ellipse 70% 55% at 50% 38%, rgba(var(--felt-rgb), 0.16), transparent 70%),
+    radial-gradient(ellipse 120% 90% at 50% 40%, var(--bg-haze) 0%, var(--bg-parlour) 42%, var(--bg-obsidian) 100%);
+  background-attachment: fixed;
+}
+
+#root {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-display);
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+::selection {
+  background: rgba(var(--accent-rgb), 0.35);
+  color: var(--gold-100);
+}
+
+:focus-visible {
+  outline: 2px solid var(--gold-300);
+  outline-offset: 2px;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: none;
+  cursor: pointer;
+  transition:
+    transform var(--dur-fast) var(--ease-snappy),
+    filter var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease,
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease;
+}
+button:hover {
+  filter: brightness(1.06);
+}
+button:disabled,
+button:disabled:hover {
+  transform: none;
+  filter: none;
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+input,
+select,
+textarea {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--surface-input);
+  border-color: var(--border-brass);
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+}
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--gold-300);
+  outline-offset: 1px;
+  border-color: var(--border-brass-strong);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--accent-rgb), 0.35) transparent;
+}
+
+/* ==========================================================================
+   Shared primitives (composed by pages.css)
+   ========================================================================== */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ==========================================================================
+   Game board shell
+   ========================================================================== */
+
+.game-board {
+  position: relative;
+  width: 100%;
+  max-width: 1060px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  overflow: visible;
+}
+
+/* Floating hint ("Reserve still has a valid move"); never pushes the table. */
+.game-notification {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  z-index: 95;
+  transform: translateX(-50%);
+  max-width: min(92%, 460px);
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-align: center;
+  color: var(--on-accent);
+  background: linear-gradient(180deg, var(--gold-200), var(--gold-400));
+  border: 1px solid rgba(var(--accent-pale-rgb), 0.7);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  animation: notif-float-in 0.3s var(--ease-spring);
+}
+
+/* ==========================================================================
+   Felt table
+   ========================================================================== */
+
+.game-table {
+  position: relative;
+  isolation: isolate;
+  width: min(100% - 12px, 900px);
+  margin: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(4px, 0.9vh, 10px);
+  padding: clamp(10px, 1.5vh, 16px) clamp(12px, 2.4vw, 30px);
+  border-radius: 24px;
+  border: 2px solid transparent;
+  background:
+    radial-gradient(ellipse 75% 65% at 50% 48%, var(--felt-center) 0%, var(--felt-mid) 52%, var(--felt-deep) 100%)
+      padding-box,
+    linear-gradient(160deg, var(--gold-200) 0%, var(--gold-500) 28%, var(--gold-300) 52%, var(--gold-600) 78%, var(--gold-400) 100%)
+      border-box;
+  box-shadow:
+    0 0 0 5px var(--table-rail-outer),
+    0 0 0 6px rgba(var(--accent-rgb), 0.22),
+    inset 0 0 0 7px rgba(0, 0, 0, 0.14),
+    inset 0 0 0 8px rgba(var(--accent-rgb), 0.13),
+    var(--shadow-table);
+}
+
+/* Baize grain. */
+.game-table::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.045;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 1.4 -0.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+}
+
+/* 8-point Levantine star inlay behind the foundation vault. */
+.game-table::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: -1;
+  width: min(52%, 46vh, 420px);
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  opacity: 0.065;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'%3E%3Cg fill='none' stroke='%23e2be62' stroke-width='1.6'%3E%3Ccircle cx='100' cy='100' r='97'/%3E%3Ccircle cx='100' cy='100' r='91' stroke-dasharray='2 5'/%3E%3Crect x='44' y='44' width='112' height='112'/%3E%3Crect x='44' y='44' width='112' height='112' transform='rotate(45 100 100)'/%3E%3Ccircle cx='100' cy='100' r='52'/%3E%3Crect x='70' y='70' width='60' height='60'/%3E%3Crect x='70' y='70' width='60' height='60' transform='rotate(45 100 100)'/%3E%3Ccircle cx='100' cy='100' r='14'/%3E%3C/g%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+
+/* ==========================================================================
+   Player strips and nameplates
+   ========================================================================== */
+
+.game-player-area {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+  column-gap: clamp(10px, 2vw, 28px);
+  text-align: center;
+}
+.game-player-row {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  gap: clamp(10px, 1.6vw, 20px);
+  justify-content: center;
+  align-items: flex-end;
+}
+.game-me .game-player-label {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: end;
+}
+.game-opponent {
+  align-items: start;
+}
+.game-opponent .game-player-label {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: start;
+  align-self: end;
+}
+
+.game-player-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 5px 8px 5px 5px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(var(--surface-deep-rgb), 0.86), rgba(var(--surface-low-rgb), 0.78));
+  border: 1px solid var(--border-brass);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(var(--accent-soft-rgb), 0.1);
+  transition: border-color var(--dur-med) ease, box-shadow var(--dur-med) ease;
+}
+.game-player-active .game-player-label {
+  border-color: var(--border-brass-strong);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(var(--accent-rgb), 0.18), 0 0 20px rgba(var(--accent-rgb), 0.2);
+}
+.nameplate-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  line-height: 1.15;
+}
+.nameplate-name {
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.nameplate-sub {
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.game-turn-badge {
+  margin-top: 2px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--emerald-500);
+}
+.game-turn-mine {
+  color: var(--gold-300);
+}
+
+/* Circular turn countdown */
+.turn-ring {
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--gold-300);
+}
+.turn-ring-theirs.turn-ring-calm {
+  color: var(--emerald-500);
+}
+.turn-ring-warn {
+  color: var(--amber-500);
+}
+.turn-ring-danger {
+  color: var(--crimson-500);
+}
+.turn-ring svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+.turn-ring-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 2.75;
+}
+.turn-ring-progress {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.75;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 120ms linear, stroke 200ms ease;
+  filter: drop-shadow(0 0 2px currentColor);
+}
+.turn-ring-value {
+  position: relative;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+.turn-ring-danger svg,
+.turn-ring-danger .turn-ring-value {
+  animation: ring-pulse 0.9s ease-in-out infinite;
+}
+.turn-ring-danger .turn-ring-value {
+  color: #ffd0d8;
+}
+
+/* ==========================================================================
+   Piles, slots and drop targets
+   ========================================================================== */
+
+.game-player-pile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+/* The viewer's labels sit on the outer rail, below the cards, so a lifted card never covers them. */
+.game-me .game-player-pile {
+  flex-direction: column-reverse;
+  /* Clears the deepest stack edge (8px of box-shadow below the card). */
+  gap: 11px;
+}
+.game-me .game-player-row {
+  align-items: flex-start;
+}
+.game-me {
+  align-items: start;
+}
+.game-me .game-player-label {
+  align-self: end;
+}
+.game-pile-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: rgba(var(--accent-soft-rgb), 0.62);
+}
+.game-pile-count {
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--gold-100);
+  background: rgba(var(--felt-shade-rgb), 0.55);
+  border: 1px solid var(--border-brass);
+}
+
+.game-pile {
+  position: relative;
+  width: var(--card-w);
+  height: var(--card-h);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--card-radius);
+  overflow: visible;
+  transition: transform var(--dur-fast) var(--ease-snappy), box-shadow var(--dur-fast) ease;
+}
+
+.game-pile-empty {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: var(--card-radius);
+  background: var(--felt-slot);
+  border: 1px dashed rgba(var(--accent-rgb), 0.24);
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(var(--accent-soft-rgb), 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+/* Faint diamond hint on empty player piles and houses. */
+.game-pile-empty:not(.game-foundation-empty)::before {
+  content: '';
+  width: 28%;
+  aspect-ratio: 1;
+  transform: rotate(45deg);
+  border: 1px solid rgba(var(--accent-rgb), 0.16);
+  border-radius: 2px;
+}
+.game-foundation-empty span {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: calc(var(--card-h) * 0.3);
+  line-height: 1;
+  color: rgba(var(--accent-hi-rgb), 0.2);
+}
+
+/* ==========================================================================
+   Center: houses and the foundation vault
+   ========================================================================== */
+
+.game-center {
+  display: flex;
+  justify-content: center;
+  padding: clamp(2px, 0.5vh, 6px) 0;
+}
+.game-center-layout {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(12px, 3vw, 36px);
+}
+.game-houses-col {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pile-gap);
+}
+.game-center-2x4 {
+  display: grid;
+  grid-template-columns: repeat(2, var(--card-w));
+  gap: var(--pile-gap) calc(var(--pile-gap) + 6px);
+  overflow: visible;
+}
+.foundation-vault {
+  position: relative;
+  padding: clamp(5px, 0.8vh, 9px) clamp(7px, 1vw, 12px);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(var(--felt-shade-rgb), 0.3), rgba(var(--felt-shade-rgb), 0.18));
+  box-shadow:
+    inset 0 2px 10px rgba(0, 0, 0, 0.38),
+    inset 0 0 0 1px rgba(var(--accent-rgb), 0.12),
+    0 1px 0 rgba(var(--accent-soft-rgb), 0.06);
+}
+/* Brass corner brackets. */
+.foundation-vault::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 15px;
+  pointer-events: none;
+  --corner: rgba(var(--accent-hi-rgb), 0.62);
+  background:
+    linear-gradient(var(--corner), var(--corner)) left top / 14px 1.5px no-repeat,
+    linear-gradient(var(--corner), var(--corner)) left top / 1.5px 14px no-repeat,
+    linear-gradient(var(--corner), var(--corner)) right top / 14px 1.5px no-repeat,
+    linear-gradient(var(--corner), var(--corner)) right top / 1.5px 14px no-repeat,
+    linear-gradient(var(--corner), var(--corner)) left bottom / 14px 1.5px no-repeat,
+    linear-gradient(var(--corner), var(--corner)) left bottom / 1.5px 14px no-repeat,
+    linear-gradient(var(--corner), var(--corner)) right bottom / 14px 1.5px no-repeat,
+    linear-gradient(var(--corner), var(--corner)) right bottom / 1.5px 14px no-repeat;
+}
+
+/* House stacks */
+.house-stack,
+.house-cards {
+  position: relative;
+  width: var(--card-w);
+  height: var(--card-h);
+}
+.house-card-wrapper {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: var(--card-index);
+  transition: transform var(--dur-med) var(--ease-spring);
+}
+.house-count {
+  position: absolute;
+  top: -7px;
+  right: -7px;
+  z-index: 20;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--gold-100);
+  background: radial-gradient(circle at 40% 30%, rgb(var(--surface-raised-rgb)), rgb(var(--surface-abyss-rgb)));
+  border: 1.5px solid var(--gold-400);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  cursor: zoom-in;
+}
+/* Fan out: toggled by long-press (450ms, mouse or touch) or double-click, dismissed on mouse leave */
+.house-stack.house-stack-fanned .house-card-wrapper {
+  transform: translateX(calc(var(--card-index) * var(--fan-offset)));
+}
+/* Right-column houses fan inward (toward the foundations) so they never run off-screen */
+.house-stack.house-stack-fanned.house-stack-fanned-left .house-card-wrapper {
+  transform: translateX(calc(var(--card-index) * var(--fan-offset) * -1));
+}
+.house-stack.house-stack-fanned,
+.house-stack.house-stack-fanned .house-cards {
+  z-index: 30;
+}
+.house-stack.house-stack-fanned .house-count {
+  z-index: 31;
+  cursor: zoom-out;
+}
+.house-stack.house-stack-fanned .house-card-wrapper .game-card {
+  box-shadow: -3px 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+/* Foundation sparkle burst */
+.foundation-sparkle {
+  position: absolute;
+  inset: 0;
+  z-index: 14;
+  pointer-events: none;
+  animation: sparkle-life 560ms ease-out forwards;
+}
+.foundation-sparkle-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: calc(var(--card-radius) + 6px);
+  border: 2px solid var(--gold-300);
+  box-shadow: 0 0 14px rgba(var(--accent-hi-rgb), 0.7), inset 0 0 10px rgba(var(--accent-hi-rgb), 0.45);
+  animation: sparkle-ring 520ms ease-out forwards;
+}
+.foundation-sparkle-glint {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  background: var(--gold-100);
+  box-shadow: 0 0 8px 2px rgba(var(--accent-soft-rgb), 0.85);
+  transform: rotate(45deg) scale(0.4);
+  opacity: 0;
+  animation: sparkle-glint 520ms ease-out forwards;
+}
+.foundation-sparkle-glint-n { --gx: 0px; --gy: calc(var(--card-h) * -0.68); }
+.foundation-sparkle-glint-s { --gx: 0px; --gy: calc(var(--card-h) * 0.68); }
+.foundation-sparkle-glint-e { --gx: calc(var(--card-w) * 0.82); --gy: 0px; }
+.foundation-sparkle-glint-w { --gx: calc(var(--card-w) * -0.82); --gy: 0px; }
+
+/* ==========================================================================
+   Playing cards
+   ========================================================================== */
+
+.game-card {
+  --card-stack: 0 0 transparent;
+  position: relative;
+  flex-shrink: 0;
+  /* Width follows the height so a container can resize cards by overriding --card-h alone. */
+  width: calc(var(--card-h) * 5 / 7);
+  height: var(--card-h);
+  border-radius: var(--card-radius);
+  font-family: var(--font-sans);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  box-shadow: var(--card-stack), var(--shadow-card);
+  transition:
+    transform var(--dur-fast) var(--ease-snappy),
+    box-shadow var(--dur-fast) var(--ease-snappy),
+    opacity var(--dur-fast) ease;
+}
+
+/* Ivory linen face */
+.game-card-face {
+  border: 1px solid var(--ivory-edge);
+  background:
+    repeating-linear-gradient(0deg, rgba(120, 98, 58, 0.028) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(120, 98, 58, 0.022) 0 1px, transparent 1px 3px),
+    linear-gradient(158deg, var(--ivory-top) 0%, var(--ivory-mid) 68%, #ebe2ce 100%);
+  box-shadow: var(--card-stack), var(--shadow-card), inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+.game-card-red {
+  color: var(--ink-crimson);
+}
+.game-card-black {
+  color: var(--ink-obsidian);
+}
+
+.game-card-inner {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+}
+
+/* Corner indices */
+.card-corner {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+.card-corner-tl {
+  top: 3px;
+  left: 4px;
+}
+.card-corner-br {
+  bottom: 3px;
+  right: 4px;
+  transform: rotate(180deg);
+}
+.card-corner-rank {
+  font-size: max(9px, calc(var(--card-h) * 0.148));
+  font-weight: 700;
+  line-height: 0.95;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+.game-card[data-rank='Ten'] .card-corner-rank {
+  letter-spacing: -0.1em;
+  margin-left: -0.1em;
+}
+.card-corner-pip {
+  width: max(8px, calc(var(--card-h) * 0.122));
+  height: auto;
+  aspect-ratio: 1;
+  display: block;
+}
+
+/* Center emblem */
+.card-center {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.card-center-pip {
+  position: relative;
+  width: calc(var(--card-h) * 0.27);
+  aspect-ratio: 1;
+  height: auto;
+  filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.6));
+}
+/* Hairline frame inside the indices on number cards. */
+.game-card[data-face='pip'] .card-center::before {
+  content: '';
+  position: absolute;
+  inset: 11% 27%;
+  border: 1px solid rgba(180, 152, 92, 0.16);
+  border-radius: 3px;
+}
+
+/* Ace: gold medallion ring */
+.card-ace-medallion {
+  position: relative;
+  width: calc(var(--card-h) * 0.46);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+}
+.card-ace-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke: var(--gold-500);
+  fill: var(--gold-500);
+}
+.card-ace-pip {
+  position: relative;
+  width: 52%;
+  aspect-ratio: 1;
+  height: auto;
+}
+
+/* Court cards: recessed ivory-gold cartouche with a royal motif */
+.card-cartouche {
+  position: absolute;
+  inset: 11% 27%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6%;
+  overflow: hidden;
+  border-radius: 3px;
+  border: 1px solid rgba(var(--accent-deep-rgb), 0.38);
+  background:
+    radial-gradient(ellipse at 50% 30%, rgba(var(--accent-pale-rgb), 0.9), transparent 70%),
+    linear-gradient(180deg, rgba(var(--accent-soft-rgb), 0.22), rgba(var(--accent-soft-rgb), 0.08));
+  box-shadow: inset 0 1px 3px rgba(var(--accent-dark-rgb), 0.18);
+}
+.card-cartouche-watermark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: calc(var(--card-h) * 0.4);
+  line-height: 1;
+  opacity: 0.1;
+}
+.card-court-motif {
+  position: relative;
+  width: 86%;
+  height: auto;
+  fill: var(--gold-500);
+  filter: drop-shadow(0 0.5px 0 rgba(var(--accent-dark-rgb), 0.45));
+}
+.card-court-motif .court-gem {
+  fill: currentColor;
+}
+.card-court-pip {
+  position: relative;
+  width: 62%;
+  aspect-ratio: 1;
+  height: auto;
+}
+
+/* Ornate deck backs */
+.game-card-facedown {
+  padding: 3px;
+  border: 1px solid var(--ivory-edge);
+  background: linear-gradient(158deg, var(--ivory-top), var(--ivory-mid));
+}
+.game-card-back {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: max(2px, calc(var(--card-radius) - 3px));
+  overflow: hidden;
+  border: 1px solid rgba(var(--accent-hi-rgb), 0.6);
+}
+.card-back-panel {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background:
+    repeating-linear-gradient(45deg, rgba(var(--accent-hi-rgb), 0.09) 0 1px, transparent 1px 7px),
+    repeating-linear-gradient(-45deg, rgba(var(--accent-hi-rgb), 0.09) 0 1px, transparent 1px 7px),
+    radial-gradient(circle at 50% 45%, var(--deck-sapphire-1), var(--deck-sapphire-2));
+}
+.game-card[data-deck-back='1'] .card-back-panel {
+  background:
+    repeating-linear-gradient(45deg, rgba(var(--accent-hi-rgb), 0.09) 0 1px, transparent 1px 7px),
+    repeating-linear-gradient(-45deg, rgba(var(--accent-hi-rgb), 0.09) 0 1px, transparent 1px 7px),
+    radial-gradient(circle at 50% 45%, var(--deck-burgundy-1), var(--deck-burgundy-2));
+}
+/* Inner gold hairline: the second line of the double border. */
+.card-back-panel::before {
+  content: '';
+  position: absolute;
+  inset: 2.5px;
+  border: 0.75px solid rgba(var(--accent-hi-rgb), 0.5);
+  border-radius: 2px;
+}
+/* Corner filigree dots. */
+.card-back-panel::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  background:
+    radial-gradient(circle, var(--gold-300) 1.1px, transparent 1.7px) left top / 6px 6px no-repeat,
+    radial-gradient(circle, var(--gold-300) 1.1px, transparent 1.7px) right top / 6px 6px no-repeat,
+    radial-gradient(circle, var(--gold-300) 1.1px, transparent 1.7px) left bottom / 6px 6px no-repeat,
+    radial-gradient(circle, var(--gold-300) 1.1px, transparent 1.7px) right bottom / 6px 6px no-repeat;
+}
+.card-back-medallion {
+  position: relative;
+  width: 74%;
+  height: auto;
+  aspect-ratio: 1;
+  stroke: var(--gold-300);
+  fill: none;
+  filter: drop-shadow(0 0 3px rgba(var(--accent-hi-rgb), 0.35));
+}
+.card-back-star {
+  fill: rgba(var(--accent-hi-rgb), 0.16);
+  stroke-width: 0.9;
+}
+.card-back-core {
+  fill: rgba(0, 0, 0, 0.28);
+  stroke-width: 0.7;
+}
+.card-back-medallion > circle:last-child {
+  fill: var(--gold-300);
+  stroke: none;
+}
+
+/* 3D stacked-deck thickness (box-shadow only, so layout and getBoundingClientRect stay exact) */
+.game-card[data-stack-depth='1'] {
+  --card-stack: 0 2px 0 #d8ceb8, 0 3px 6px rgba(0, 0, 0, 0.45);
+}
+.game-card[data-stack-depth='2'] {
+  --card-stack: 0 2px 0 #dfd6c3, 0 4px 0 #c9beaa, 0 6px 10px rgba(0, 0, 0, 0.5);
+}
+.game-card[data-stack-depth='3'] {
+  --card-stack: 0 2px 0 #e2d9c6, 0 4px 0 #cfc4ae, 0 6px 0 #b8ac95, 0 9px 14px rgba(0, 0, 0, 0.55);
+}
+.game-card[data-stack-depth='4'] {
+  --card-stack: 0 2px 0 #e2d9c6, 0 4px 0 #d2c7b1, 0 6px 0 #c0b49c, 0 8px 0 #a89b83, 0 12px 18px rgba(0, 0, 0, 0.6);
+}
+
+/* Interactive states */
+.game-card-clickable {
+  cursor: pointer;
+}
+.game-card-draggable {
+  cursor: grab;
+}
+.game-card-draggable:active {
+  cursor: grabbing;
+}
+@media (hover: hover) {
+  .game-card-clickable:hover {
+    z-index: 10;
+    transform: translateY(-4px) scale(1.035);
+    box-shadow: var(--card-stack), var(--shadow-card-hover);
+  }
+}
+.game-card-selected,
+.game-card-selected:hover {
+  z-index: 15;
+  transform: translateY(-9px) scale(1.045);
+  box-shadow: var(--shadow-card-selected);
+}
+.game-card-dragging,
+.game-card-dragging:hover {
+  opacity: 0.35;
+  transform: scale(0.96);
+  box-shadow: none;
+}
+.game-card-tonj-highlight,
+.game-card-tonj-highlight:hover {
+  z-index: 12;
+  box-shadow: 0 0 0 3px var(--crimson-500), 0 0 22px rgba(225, 29, 72, 0.75);
+  animation: tonj-card-shake 420ms ease-in-out 2;
+}
+.game-card:focus-visible {
+  outline: 2px solid var(--gold-300);
+  outline-offset: 3px;
+}
+
+/* Staged-hand flip reveal */
+.game-card-reveal {
+  animation: card-reveal-flip 300ms var(--ease-spring);
+  backface-visibility: hidden;
+}
+
+/* ==========================================================================
+   Flying card
+   ========================================================================== */
+
+.flying-card-arc {
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4));
+}
+.flying-card-arc-active {
+  animation: card-flight-arc var(--dur-flight) var(--ease-spring) forwards;
+}
+.flying-card .game-card {
+  width: 100%;
+  height: 100%;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.75);
+}
+
+/* ==========================================================================
+   TONJ! slash banner (centered over the board; never shifts layout)
+   ========================================================================== */
+
+.tonj-slash-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: 24px;
+  background: radial-gradient(ellipse 60% 40% at 50% 50%, rgba(80, 4, 22, 0.35), transparent 75%);
+  animation: tonj-overlay-life 1600ms ease forwards;
+}
+.tonj-slash-ribbon {
+  position: relative;
+  width: 118%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: clamp(10px, 2vh, 18px) 0;
+  transform: rotate(-4deg);
+  background: linear-gradient(
+    95deg,
+    transparent,
+    rgba(159, 18, 57, 0.96) 18%,
+    rgba(190, 18, 60, 0.98) 50%,
+    rgba(159, 18, 57, 0.96) 82%,
+    transparent
+  );
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  animation: tonj-slash-in 460ms var(--ease-spring) both;
+}
+/* Metallic gold rules above and below the ribbon. */
+.tonj-slash-ribbon::before,
+.tonj-slash-ribbon::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    var(--gold-500) 14%,
+    var(--gold-100) 50%,
+    var(--gold-500) 86%,
+    transparent
+  );
+  box-shadow: 0 0 10px rgba(var(--accent-soft-rgb), 0.6);
+}
+.tonj-slash-ribbon::before {
+  top: 0;
+}
+.tonj-slash-ribbon::after {
+  bottom: 0;
+}
+.tonj-slash-title {
+  font-family: var(--font-display);
+  font-weight: 800;
+  font-size: clamp(1.75rem, 4vw, 2.75rem);
+  line-height: 1;
+  letter-spacing: 0.14em;
+  color: var(--gold-100);
+  text-shadow: 0 0 18px rgba(var(--accent-soft-rgb), 0.75), 0 2px 0 rgba(var(--accent-dark-rgb), 0.9), 0 4px 12px rgba(0, 0, 0, 0.5);
+  animation: tonj-title-pop 520ms var(--ease-spring) 80ms both;
+}
+.tonj-slash-subtitle {
+  font-family: var(--font-sans);
+  font-size: clamp(0.65rem, 1.3vw, 0.8rem);
+  font-weight: 700;
+  letter-spacing: 0.42em;
+  text-transform: uppercase;
+  color: var(--gold-200);
+  animation: tonj-sub-in 420ms var(--ease-spring) 220ms both;
+}
+
+/* ==========================================================================
+   Action dock
+   ========================================================================== */
+
+.game-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  width: min(100%, 620px);
+  min-height: 44px;
+  padding: 5px 7px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(var(--surface-raised-rgb), 0.94), rgba(var(--surface-deep-rgb), 0.92));
+  border: 1px solid var(--border-brass);
+  box-shadow: var(--shadow-panel);
+}
+.game-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-family: var(--font-sans);
+  font-weight: 700;
+  font-size: 0.84rem;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+.game-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+.game-btn-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.game-btn-draw {
+  color: var(--on-accent);
+  background: linear-gradient(180deg, var(--gold-200) 0%, var(--gold-400) 55%, var(--gold-500) 100%);
+  border-color: rgba(var(--accent-pale-rgb), 0.6);
+  box-shadow: 0 4px 12px rgba(var(--accent-deep-rgb), 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+.game-btn-draw .game-btn-icon rect {
+  fill: rgba(34, 24, 10, 0.12);
+}
+.game-btn-discard {
+  color: var(--gold-100);
+  background: linear-gradient(180deg, #8e1a37 0%, var(--deck-burgundy-1) 55%, var(--deck-burgundy-2) 100%);
+  border-color: rgba(var(--accent-hi-rgb), 0.45);
+  box-shadow: 0 4px 12px rgba(65, 11, 25, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+.game-btn-discard .game-btn-icon rect {
+  fill: currentColor;
+  stroke: none;
+}
+.game-turn-hint {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.game-turn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.game-turn-hint-mine {
+  color: var(--gold-200);
+}
+.game-turn-hint-mine .game-turn-dot {
+  background: rgb(var(--glow-rgb));
+  box-shadow: 0 0 0 0 rgba(var(--glow-rgb), 0.6);
+  animation: turn-dot-pulse 1.6s ease-out infinite;
+}
+.game-disconnected {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--amber-500);
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+/* ==========================================================================
+   Keyframes
+   ========================================================================== */
+
+@keyframes tonj-card-shake {
+  0%,
+  100% { transform: translateX(0) rotate(0deg); }
+  20% { transform: translateX(-3px) rotate(-2deg); }
+  40% { transform: translateX(3px) rotate(2deg); }
+  60% { transform: translateX(-2px) rotate(-1deg); }
+  80% { transform: translateX(2px) rotate(1deg); }
+}
+@keyframes card-reveal-flip {
+  0% {
+    transform: perspective(600px) rotateY(-82deg) scale(0.92);
+    opacity: 0.5;
+  }
+  60% {
+    transform: perspective(600px) rotateY(8deg) scale(1.04);
+    opacity: 1;
+  }
+  100% {
+    transform: perspective(600px) rotateY(0deg) scale(1);
+    opacity: 1;
+  }
+}
+@keyframes card-flight-arc {
+  0% {
+    transform: translateY(0) scale(1) rotate(0deg);
+    filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.35));
+  }
+  42% {
+    transform: translateY(-18px) scale(1.13) rotate(var(--flight-tilt, 2.5deg));
+    filter: drop-shadow(0 20px 26px rgba(0, 0, 0, 0.58));
+  }
+  100% {
+    transform: translateY(0) scale(1) rotate(0deg);
+    filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.4));
+  }
+}
+@keyframes sparkle-life {
+  0% { opacity: 1; }
+  70% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes sparkle-ring {
+  0% {
+    transform: scale(0.6);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
+}
+@keyframes sparkle-glint {
+  0% {
+    transform: translate(0, 0) rotate(45deg) scale(0.4);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(var(--gx), var(--gy)) rotate(45deg) scale(1);
+    opacity: 0;
+  }
+}
+@keyframes tonj-overlay-life {
+  0% { opacity: 0; }
+  8% { opacity: 1; }
+  82% { opacity: 1; }
+  100% { opacity: 0; }
+}
+@keyframes tonj-slash-in {
+  0% {
+    transform: rotate(-4deg) translateX(-60%) scaleX(0.6);
+    opacity: 0;
+  }
+  100% {
+    transform: rotate(-4deg) translateX(0) scaleX(1);
+    opacity: 1;
+  }
+}
+@keyframes tonj-title-pop {
+  0% {
+    transform: scale(1.6);
+    opacity: 0;
+    letter-spacing: 0.4em;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+    letter-spacing: 0.14em;
+  }
+}
+@keyframes tonj-sub-in {
+  0% {
+    transform: translateX(-24px);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes ring-pulse {
+  0%,
+  100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+@keyframes turn-dot-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(var(--glow-rgb), 0.6); }
+  100% { box-shadow: 0 0 0 8px rgba(var(--glow-rgb), 0); }
+}
+@keyframes notif-float-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, -10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+@keyframes modal-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ==========================================================================
+   Responsive board layout
+   ========================================================================== */
+
+@media (max-width: 640px) {
+  .game-board {
+    gap: 6px;
+  }
+  .game-table {
+    width: calc(100% - 8px);
+    margin: 4px;
+    gap: 4px;
+    padding: 8px 6px;
+    border-radius: 16px;
+    box-shadow:
+      0 0 0 3px var(--table-rail-outer),
+      0 0 0 4px rgba(var(--accent-rgb), 0.22),
+      inset 0 0 0 5px rgba(0, 0, 0, 0.14),
+      inset 0 0 0 6px rgba(var(--accent-rgb), 0.12),
+      var(--shadow-table);
+  }
+  .game-player-area {
+    column-gap: 8px;
+  }
+  .game-player-row {
+    gap: 8px;
+  }
+  /* Nameplates become compact side badges so each strip stays one card tall. */
+  .game-player-label {
+    flex-direction: column;
+    gap: 3px;
+    min-height: 0;
+    padding: 5px 6px;
+    border-radius: 12px;
+  }
+  .game-turn-badge {
+    display: none;
+  }
+  .nameplate-text {
+    align-items: center;
+  }
+  .nameplate-name {
+    max-width: 9ch;
+    font-size: 0.74rem;
+  }
+  .nameplate-sub {
+    font-size: 0.62rem;
+  }
+  .turn-ring {
+    width: 28px;
+    height: 28px;
+  }
+  .turn-ring-value {
+    font-size: 9.5px;
+  }
+  .game-pile-label {
+    font-size: 0.55rem;
+    letter-spacing: 0.08em;
+    gap: 3px;
+  }
+  .game-pile-count {
+    min-width: 15px;
+    padding: 0 4px;
+    font-size: 0.55rem;
+  }
+  .game-center-layout {
+    gap: 10px;
+  }
+  .foundation-vault {
+    padding: 5px 5px;
+    border-radius: 10px;
+  }
+  .card-corner-tl {
+    top: 2px;
+    left: 3px;
+  }
+  .card-corner-br {
+    bottom: 2px;
+    right: 3px;
+  }
+  .game-actions {
+    gap: 6px;
+    padding: 4px 5px;
+  }
+  .game-btn {
+    padding: 0 12px;
+    font-size: 0.8rem;
+  }
+  .game-btn-extra {
+    display: none;
+  }
+  .game-turn-hint {
+    padding: 0 6px;
+    font-size: 0.72rem;
+  }
+  .tonj-slash-overlay {
+    border-radius: 16px;
+  }
+}
+
+@media (max-width: 380px) {
+  .game-player-label {
+    padding: 4px;
+  }
+  .nameplate-name {
+    max-width: 7ch;
+  }
+}
+
+/* ==========================================================================
+   Reduced motion
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  button:hover,
+  .game-btn:hover {
+    transform: none;
+  }
+  .game-card-reveal,
+  .flying-card-arc-active {
+    animation: none;
+  }
+  /* Keep the TONJ! banner readable for its full lifetime instead of jumping to its faded end state. */
+  .tonj-slash-overlay,
+  .tonj-slash-ribbon,
+  .tonj-slash-title,
+  .tonj-slash-subtitle {
+    animation: none !important;
+  }
+}

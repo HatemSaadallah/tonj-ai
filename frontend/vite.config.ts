@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -6,6 +7,10 @@ const wsTarget = process.env.VITE_WS_TARGET || 'ws://localhost:3000'
 
 export default defineConfig({
   plugins: [react()],
+  resolve: {
+    // Mirrors the "@/*" path in tsconfig.app.json.
+    alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
+  },
   server: {
     host: '0.0.0.0',
     watch: { usePolling: true },

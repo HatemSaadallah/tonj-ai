@@ -2,9 +2,35 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='1em' font-size='24'>🃏</text></svg>" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Tonj</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23f3dc94'/%3E%3Cstop offset='1' stop-color='%23ad8724'/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d='M16 1.5 30.5 16 16 30.5 1.5 16Z' fill='%23083c2a' stroke='url(%23g)' stroke-width='2'/%3E%3Cpath d='M16 8.2c0 0-6.4 4.8-6.4 8.4 0 2 1.5 3.4 3.4 3.4 1.1 0 2-.5 2.6-1.3L14.7 23h2.6l-.9-4.3c.6.8 1.5 1.3 2.6 1.3 1.9 0 3.4-1.4 3.4-3.4 0-3.6-6.4-8.4-6.4-8.4Z' fill='url(%23g)'/%3E%3C/svg%3E"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#07110e" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=JetBrains+Mono:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <title>Tonj — Levantine Card Parlour</title>
+    <script>
+      // Paint the cached table theme before the first frame so themed players never see a Velvet flash.
+      (function () {
+        var themes = { velvet: '#07110e', midnight: '#060b16', crimson: '#11080e', oasis: '#120e0a' };
+        var theme = 'velvet';
+        try {
+          var stored = localStorage.getItem('tonj_theme');
+          if (stored && Object.prototype.hasOwnProperty.call(themes, stored)) theme = stored;
+        } catch (e) {}
+        document.documentElement.setAttribute('data-theme', theme);
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', themes[theme]);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>
