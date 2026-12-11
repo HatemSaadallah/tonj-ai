@@ -1,91 +1,86 @@
-import { useRef, type DragEvent } from 'react';
-import type { Card as CardType, GameState } from '../../game-types';
+import { useEffect, useRef, useState } from 'react';
+import type { DragEvent } from 'react';
+import type { Card as CardType } from '../../game-types';
 import type { LegalMove } from '../../legal-moves';
-import { moveDiscardToWaste, movePlay } from '../../moves';
-import type { DropZone } from './types';
-import { cardEq, dropZonesForCard, legalMovesForCard, matchZone, toZoneTarget } from './moveHelpers';
+import type { AnimateAndMove, DropZone } from './types';
+import { domZoneFor, findMoveForZone, toServerMove } from './moveHelpers';
+
+interface DragAndDropParams {
+  myIndex: number;
+  legalMoves: LegalMove[];
+  animateAndMove: AnimateAndMove;
+  clearSelection: () => void;
+}
+
+export interface DragHandlers {
+  draggingCard: CardType | null;
+  handleDragStart: (card: CardType, e: DragEvent<HTMLDivElement>) => void;
+  handleDragEnd: () => void;
+  handleDragOver: (zone: DropZone, e: DragEvent<HTMLDivElement>) => void;
+  handleDrop: (zone: DropZone, e: DragEvent<HTMLDivElement>) => void;
+}
 
 /**
- * Drag-and-drop logic for moving cards.
+ * Drag-and-drop logic for moving cards. Handlers are rebuilt each render, so they always
+ * see the current legal moves.
  */
-export function useDragAndDrop(
-  state: GameState,
-  legalMovesRef: React.RefObject<LegalMove[]>,
-  legalMoves: LegalMove[],
-  animateAndMove: (card: CardType, toZone: string, movePayload: unknown) => void,
-  setSelectedCard: (card: CardType | null) => void,
-) {
-  const draggingCardRef = useRef<CardType | null>(null);
+export function useDragAndDrop({
+  myIndex,
+  legalMoves,
+  animateAndMove,
+  clearSelection,
+}: DragAndDropParams): DragHandlers {
+  // The ref answers dragover synchronously; the state re-renders drop-target highlights.
+  const draggingRef = useRef<CardType | null>(null);
+  const [draggingCard, setDraggingCard] = useState<CardType | null>(null);
+  const highlightFrameRef = useRef<number | null>(null);
 
-  const handleDragStart = (card: CardType, e: DragEvent<HTMLDivElement>) => {
-    const zones = dropZonesForCard(card, legalMoves);
-    console.log('[DragStart]', card, 'validZones:', [...zones]);
-    e.dataTransfer.setData('application/json', JSON.stringify(card));
-    e.dataTransfer.effectAllowed = 'move';
-    draggingCardRef.current = card;
-    setSelectedCard(null);
+  const cancelHighlightFrame = () => {
+    if (highlightFrameRef.current !== null) {
+      cancelAnimationFrame(highlightFrameRef.current);
+      highlightFrameRef.current = null;
+    }
   };
 
-  const handleDragEnd = () => {
-    draggingCardRef.current = null;
+  useEffect(() => cancelHighlightFrame, []);
+
+  const stopDragging = () => {
+    draggingRef.current = null;
+    cancelHighlightFrame();
+    setDraggingCard(null);
+  };
+
+  const handleDragStart = (card: CardType, e: DragEvent<HTMLDivElement>) => {
+    // Firefox will not start a drag without data.
+    e.dataTransfer.setData('text/plain', `${card.rank} of ${card.suit}`);
+    e.dataTransfer.effectAllowed = 'move';
+    draggingRef.current = card;
+    clearSelection();
+    // Re-rendering inside dragstart can cancel the drag in Chrome, so highlight on the next frame.
+    cancelHighlightFrame();
+    highlightFrameRef.current = requestAnimationFrame(() => {
+      highlightFrameRef.current = null;
+      setDraggingCard(card);
+    });
   };
 
   const handleDragOver = (zone: DropZone, e: DragEvent<HTMLDivElement>) => {
-    const card = draggingCardRef.current;
-    if (!card) return;
-
-    if (zone === 'waste') {
-      const ap = state.turn_player;
-      const staged = state.players[ap]?.staged_hand;
-      if (staged && cardEq(staged, card)) {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-      }
-      return;
-    }
-
-    const zones = dropZonesForCard(card, legalMovesRef.current);
-    if (zones.has(zone)) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-    }
+    const card = draggingRef.current;
+    if (!card || !findMoveForZone(card, zone, legalMoves)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
   };
 
   const handleDrop = (zone: DropZone, e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
-    draggingCardRef.current = null;
-
-    let card: CardType;
-    try {
-      card = JSON.parse(e.dataTransfer.getData('application/json'));
-    } catch {
-      console.warn('[Drop] failed to parse card from dataTransfer');
-      return;
-    }
-
-    if (zone === 'waste') {
-      const ap = state.turn_player;
-      const staged = state.players[ap]?.staged_hand;
-      if (staged && cardEq(staged, card)) {
-        console.log('[Drop] discard to waste', card);
-        animateAndMove(card, `waste-${ap}`, moveDiscardToWaste(card));
-      }
-      return;
-    }
-
-    const movesForCard = legalMovesForCard(card, legalMovesRef.current);
-    console.log('[Drop]', { zone, card, movesForCard });
-    const match = movesForCard.find((m) => matchZone(m, zone));
-
-    if (match?.target) {
-      const target = toZoneTarget(match.target);
-      const payload = movePlay(card, target);
-      console.log('[Drop] sending move', JSON.stringify(payload));
-      animateAndMove(card, zone, payload);
-    } else {
-      console.warn('[Drop] no matching legal move for zone', zone);
+    const card = draggingRef.current;
+    stopDragging();
+    if (!card) return;
+    const move = findMoveForZone(card, zone, legalMoves);
+    if (move) {
+      animateAndMove(card, domZoneFor(zone, myIndex), toServerMove(move));
     }
   };
 
-  return { handleDragStart, handleDragEnd, handleDragOver, handleDrop, draggingCardRef };
+  return { draggingCard, handleDragStart, handleDragEnd: stopDragging, handleDragOver, handleDrop };
 }

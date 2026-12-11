@@ -4,7 +4,10 @@
  * Disable with: sessionStorage.removeItem('tonj_log_state')
  */
 
-import type { Card, GameState } from './game-types';
+import type { Card, ViewerGameState } from './game-types';
+import { cardEquals } from './legal-moves';
+
+export const DEBUG_STORAGE_KEY = 'tonj_log_state';
 
 function cardKey(c: Card): string {
   return `${c.suit}-${c.rank}-${c.deck_id}`;
@@ -15,34 +18,22 @@ type CardLocation =
   | { zone: 'foundation'; foundIndex: number; stackIndex: number }
   | { zone: 'reserve'; player: number }
   | { zone: 'staged'; player: number }
-  | { zone: 'waste'; player: number }
-  | { zone: 'hand'; player: number };
+  | { zone: 'waste'; player: number };
 
-function findCardLocation(state: GameState, card: Card): CardLocation | null {
-  for (let i = 0; i < (state.houses?.length ?? 0); i++) {
-    const house = state.houses[i] ?? [];
-    const idx = house.findIndex((c) => c.suit === card.suit && c.rank === card.rank && c.deck_id === card.deck_id);
+function findCardLocation(state: ViewerGameState, card: Card): CardLocation | null {
+  for (let i = 0; i < state.houses.length; i++) {
+    const idx = state.houses[i].findIndex((c) => cardEquals(c, card));
     if (idx >= 0) return { zone: 'house', houseIndex: i, stackIndex: idx };
   }
-  for (let i = 0; i < (state.foundations?.length ?? 0); i++) {
-    const f = state.foundations?.[i];
-    const cards = f?.cards ?? [];
-    const idx = cards.findIndex((c) => c.suit === card.suit && c.rank === card.rank && c.deck_id === card.deck_id);
+  for (let i = 0; i < state.foundations.length; i++) {
+    const idx = state.foundations[i].cards.findIndex((c) => cardEquals(c, card));
     if (idx >= 0) return { zone: 'foundation', foundIndex: i, stackIndex: idx };
   }
-  for (let p = 0; p < (state.players?.length ?? 0); p++) {
+  for (let p = 0; p < state.players.length; p++) {
     const player = state.players[p];
-    if (!player) continue;
-    const staged = player.staged_hand;
-    if (staged && staged.suit === card.suit && staged.rank === card.rank && staged.deck_id === card.deck_id) {
-      return { zone: 'staged', player: p };
-    }
-    const waste = player.waste ?? [];
-    const wIdx = waste.findIndex((c) => c.suit === card.suit && c.rank === card.rank && c.deck_id === card.deck_id);
-    if (wIdx >= 0) return { zone: 'waste', player: p };
-    const reserve = player.reserve ?? [];
-    const rIdx = reserve.findIndex((c) => c.suit === card.suit && c.rank === card.rank && c.deck_id === card.deck_id);
-    if (rIdx >= 0) return { zone: 'reserve', player: p };
+    if (player.staged_hand && cardEquals(player.staged_hand, card)) return { zone: 'staged', player: p };
+    if (player.waste_top && cardEquals(player.waste_top, card)) return { zone: 'waste', player: p };
+    if (player.reserve_top && cardEquals(player.reserve_top, card)) return { zone: 'reserve', player: p };
   }
   return null;
 }
@@ -59,8 +50,6 @@ function locStr(loc: CardLocation): string {
       return `waste(p${loc.player})`;
     case 'reserve':
       return `reserve(p${loc.player})`;
-    case 'hand':
-      return `hand(p${loc.player})`;
   }
 }
 
@@ -77,24 +66,21 @@ function zoneRank(loc: CardLocation): number {
       return 3;
     case 'reserve':
       return 4;
-    case 'hand':
-      return 5;
   }
 }
 
-function getAllVisibleCards(state: GameState): Card[] {
+function getAllVisibleCards(state: ViewerGameState): Card[] {
   const cards: Card[] = [];
-  for (const house of state.houses ?? []) {
-    for (const c of house) cards.push(c);
+  for (const house of state.houses) {
+    cards.push(...house);
   }
-  for (const f of state.foundations ?? []) {
-    for (const c of f?.cards ?? []) cards.push(c);
+  for (const foundation of state.foundations) {
+    cards.push(...foundation.cards);
   }
-  for (const p of state.players ?? []) {
-    if (p?.staged_hand) cards.push(p.staged_hand);
-    for (const c of p?.waste ?? []) cards.push(c);
-    const reserve = p?.reserve ?? [];
-    if (reserve.length) cards.push(reserve[reserve.length - 1]);
+  for (const player of state.players) {
+    if (player.staged_hand) cards.push(player.staged_hand);
+    if (player.waste_top) cards.push(player.waste_top);
+    if (player.reserve_top) cards.push(player.reserve_top);
   }
   return cards;
 }
@@ -112,21 +98,26 @@ function dedupeCards(cards: Card[]): Card[] {
 /**
  * Log state diff and highlight possible "revert" glitches (card moved back to a "worse" zone).
  */
+export function isDebugLoggingEnabled(): boolean {
+  try {
+    return sessionStorage.getItem(DEBUG_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export function logStateDiff(
-  prev: unknown,
-  next: unknown,
+  prevState: ViewerGameState | null,
+  nextState: ViewerGameState,
   version: number,
   kind: 'match_state' | 'match_update' | 'skip',
 ): void {
-  if (sessionStorage.getItem('tonj_log_state') !== '1') return;
+  if (!isDebugLoggingEnabled()) return;
   if (kind === 'skip') {
     console.debug(`[Tonj State] SKIP match_update v${version} (older than current)`);
     return;
   }
-  if (!prev || !next) return;
-  const prevState = prev as GameState;
-  const nextState = next as GameState;
-  if (!prevState.houses || !nextState.houses) return;
+  if (!prevState) return;
 
   const prevCards = dedupeCards(getAllVisibleCards(prevState));
   const nextCards = dedupeCards(getAllVisibleCards(nextState));
@@ -160,7 +151,7 @@ export function logStateDiff(
   }
 
   const eventInfo = nextState.last_event
-    ? ` last_event=${JSON.stringify((nextState.last_event as Record<string, unknown>)?.CardPlayed ?? (nextState.last_event as Record<string, unknown>)?.Discarded ?? nextState.last_event).slice(0, 80)}`
+    ? ` last_event=${JSON.stringify(nextState.last_event).slice(0, 80)}`
     : '';
 
   console.groupCollapsed(

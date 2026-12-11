@@ -11,6 +11,14 @@ frontend/dist/
 .env.*
 !.env.example
 
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
 # Logs & OS
 *.log
 .DS_Store
@@ -19,7 +27,6 @@ frontend/dist/
 ai-service/data/
 ai-service/models/*.pt
 
-# AWS credentials - NEVER commit (exception: tonj-deploy-key.pem for EC2 deploy)
+# Credentials: SSH keys live in ~/.ssh, AWS credentials in ~/.aws
 .aws/
 *.pem
-!tonj-deploy-key.pem

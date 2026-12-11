@@ -1,11 +1,17 @@
-import { useRef, useState, useEffect, useCallback } from 'react';
+import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
+import type { Card as CardType, GameEvent, ViewerGameState } from '../../game-types';
+import {
+  canDiscard,
+  canDrawFromHand,
+  cardEquals,
+  getFoundationPlayableCards,
+  getLegalMoves,
+  reserveHasPlay,
+} from '../../legal-moves';
 import type { LegalMove } from '../../legal-moves';
-import { getLegalMoves, canDrawFromHand, canDiscard, reserveHasPlay, getFoundationPlayableCards, cardEquals } from '../../legal-moves';
-import { cardEq } from './moveHelpers';
 import { moveDrawFromHand, moveDiscardToWaste } from '../../moves';
-import { playCardDraw, playCardDiscard, playTonj } from '../../sounds';
-import type { Card as CardType } from '../../game-types';
-import type { GameBoardProps } from './types';
+import { playCardDraw, playTonj } from '../../sounds';
+import type { BoardRenderProps, GameBoardProps } from './types';
 import { useTurnTimer } from './useTurnTimer';
 import { useCardAnimation } from './useCardAnimation';
 import { useDragAndDrop } from './useDragAndDrop';
@@ -14,158 +20,198 @@ import { PlayerArea } from './PlayerArea';
 import { CenterArea } from './CenterArea';
 import { FlyingCardOverlay } from './FlyingCardOverlay';
 
+const NOTIFICATION_MS = 3000;
+const NO_MOVES: LegalMove[] = [];
+
+type TonjDetails = Extract<GameEvent, { Tonj: unknown }>['Tonj'];
+
+/** Cards to highlight after a Tonj: the server's missed card, or a best guess from the board. */
+function tonjHighlightCards(state: ViewerGameState, tonj: TonjDetails | null): CardType[] {
+  if (!tonj) return [];
+  if (tonj.missed_card) return [tonj.missed_card];
+  return getFoundationPlayableCards(state, 1 - tonj.player);
+}
+
 export function GameBoard({ state, myIndex, connected, onMove, animationTriggerRef }: GameBoardProps) {
   const boardRef = useRef<HTMLDivElement>(null);
-  const legalMovesRef = useRef<LegalMove[]>([]);
+  const opponentIdx = 1 - myIndex;
 
-  const activePlayer = state.turn_player;
-  const legalMoves = getLegalMoves(state, activePlayer);
-  useEffect(() => {
-    legalMovesRef.current = legalMoves;
-  });
-
-  const me = state.players[myIndex];
-  const canIDraw = canDrawFromHand(state, activePlayer);
-  const canIDiscard = canDiscard(state, activePlayer);
-  const reserveBlocks = reserveHasPlay(state, activePlayer);
+  // Nothing is interactive unless it is the viewer's turn in a running game.
+  const isMyTurn = state.status === 'InProgress' && state.turn_player === myIndex;
+  // Memoised: the turn timer re-renders the board every tick.
+  const legalMoves = useMemo(
+    () => (isMyTurn ? getLegalMoves(state, myIndex) : NO_MOVES),
+    [isMyTurn, state, myIndex],
+  );
+  const canIDraw = isMyTurn && canDrawFromHand(state, myIndex);
+  const canIDiscard = isMyTurn && canDiscard(state, myIndex);
+  const reserveBlocks = isMyTurn && reserveHasPlay(state, myIndex);
+  const stagedCard = state.players[myIndex]?.staged_hand ?? null;
 
   // Notification banner (e.g. "Reserve still has a valid move")
   const [notification, setNotification] = useState<string | null>(null);
   const notifTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  useEffect(
+    () => () => {
+      if (notifTimer.current !== null) clearTimeout(notifTimer.current);
+    },
+    [],
+  );
   const showNotification = useCallback((msg: string) => {
     setNotification(msg);
-    if (notifTimer.current) clearTimeout(notifTimer.current);
-    notifTimer.current = setTimeout(() => setNotification(null), 3000);
+    if (notifTimer.current !== null) clearTimeout(notifTimer.current);
+    notifTimer.current = setTimeout(() => setNotification(null), NOTIFICATION_MS);
   }, []);
 
-  const handleReserveBlocked = useCallback(() => {
-    showNotification('Reserve still has a valid move — play it first!');
-  }, [showNotification]);
-
-  // Hooks
-  const timeLeft = useTurnTimer(state);
-  const { flyingCards, animateAndMove, animateOnly, removeFlyingCard, getZoneRect } = useCardAnimation(boardRef, onMove);
+  const timeLeft = useTurnTimer(state, myIndex);
+  const { flyingCards, animateAndMove, animateOnly, removeFlyingCard, getZoneRect } = useCardAnimation(
+    boardRef,
+    onMove,
+  );
   useEffect(() => {
-    if (animationTriggerRef) animationTriggerRef.current = animateOnly;
+    if (!animationTriggerRef) return;
+    animationTriggerRef.current = animateOnly;
     return () => {
-      if (animationTriggerRef) animationTriggerRef.current = null;
+      animationTriggerRef.current = null;
     };
   }, [animateOnly, animationTriggerRef]);
-  // Detect Tonj event
-  const lastEvent = state.last_event as Record<string, unknown> | null;
-  const isTonjEvent = lastEvent && typeof lastEvent === 'object' && 'Tonj' in lastEvent;
+
+  const tonj = state.last_event && 'Tonj' in state.last_event ? state.last_event.Tonj : null;
+  const isTonjEvent = tonj !== null;
   const prevTonjRef = useRef(false);
   useEffect(() => {
     if (isTonjEvent && !prevTonjRef.current) playTonj();
-    prevTonjRef.current = !!isTonjEvent;
+    prevTonjRef.current = isTonjEvent;
   }, [isTonjEvent]);
 
-  // When Tonj: highlight the card(s) that should have gone to foundation.
-  // Exclude cards in the opponent's hand pile — those are hidden and shouldn't count.
-  const tonjHighlightCards = (() => {
-    if (!isTonjEvent || !lastEvent?.Tonj) return null;
-    const tonjData = lastEvent.Tonj as { player?: number };
-    const tonjBeneficiary = typeof tonjData?.player === 'number' ? tonjData.player : null;
-    if (tonjBeneficiary == null) return null;
-    const tonjVictim = 1 - tonjBeneficiary;
-    const victimHand = state.players[tonjVictim]?.hand ?? [];
-    const candidates = getFoundationPlayableCards(state, tonjVictim);
-    return candidates.filter((c) => !victimHand.some((h) => cardEquals(h, c)));
-  })();
+  const highlighted = useMemo(() => tonjHighlightCards(state, tonj), [state, tonj]);
   const isTonjCard = useCallback(
-    (card: CardType) =>
-      tonjHighlightCards?.some((c) => cardEquals(c, card)) ?? false,
-    [tonjHighlightCards],
+    (card: CardType) => highlighted.some((c) => cardEquals(c, card)),
+    [highlighted],
   );
 
-  const interaction = useCardInteraction(state, legalMoves, animateAndMove, isTonjCard);
-  const { handleDragStart, handleDragEnd, handleDragOver, handleDrop } = useDragAndDrop(
-    state, legalMovesRef, legalMoves, animateAndMove, (c) => interaction.setSelectedCard(c),
-  );
+  const [selectedCard, setSelectedCard] = useState<CardType | null>(null);
+  const drag = useDragAndDrop({
+    myIndex,
+    legalMoves,
+    animateAndMove,
+    clearSelection: () => setSelectedCard(null),
+  });
+  const interaction = useCardInteraction({
+    myIndex,
+    isMyTurn,
+    legalMoves,
+    canIDiscard,
+    stagedCard,
+    selectedCard,
+    setSelectedCard,
+    drag,
+    animateAndMove,
+    isTonjCard,
+  });
 
   /** Hide card at source or destination while it's flying (avoids instant appearance at dest) */
   const hiddenByAnimation = useCallback(
-    (card: CardType) => flyingCards.some((fc) => cardEq(fc.card, card)),
+    (card: CardType) => flyingCards.some((fc) => cardEquals(fc.card, card)),
     [flyingCards],
   );
 
-  // Shared prop bundles for PlayerArea and CenterArea
-  const sharedProps = {
-    hiddenByAnimation,
-    renderDraggableCard: interaction.renderDraggableCard,
-    handleCardClick: interaction.handleCardClick,
-    handleDragStart,
+  const handleDraw = () => {
+    if (reserveBlocks) {
+      showNotification('Reserve still has a valid move — play it first!');
+      return;
+    }
+    if (!canIDraw) return;
+    playCardDraw();
+    onMove(moveDrawFromHand());
+  };
+
+  const handleDiscard = () => {
+    if (!canIDiscard || !stagedCard) return;
+    setSelectedCard(null);
+    animateAndMove(stagedCard, `waste-${myIndex}`, moveDiscardToWaste(stagedCard));
+  };
+
+  const renderProps: BoardRenderProps = {
+    renderInteractiveCard: interaction.renderInteractiveCard,
     zoneClass: interaction.zoneClass,
     dropProps: interaction.dropProps,
-    wasteDropProps: interaction.wasteDropProps,
-    handleDragOver,
-    handleDrop,
+    hiddenByAnimation,
     isTonjCard,
   };
 
   return (
-    <div className="game-board" ref={boardRef} onDragEnd={handleDragEnd} onClick={interaction.handleBoardClick}>
-        {isTonjEvent && <div className="game-tonj-banner">TONJ! Turn stolen.</div>}
-        {notification && <div className="game-notification">{notification}</div>}
+    <div
+      className="game-board"
+      ref={boardRef}
+      onDragEnd={drag.handleDragEnd}
+      onClick={interaction.handleBoardClick}
+    >
+      {isTonjEvent && <div className="game-tonj-banner">TONJ! Turn stolen.</div>}
+      {notification && (
+        <div className="game-notification" role="status">
+          {notification}
+        </div>
+      )}
 
-        <div className="game-table">
-        {/* Opponent area */}
+      <div className="game-table">
+        {/* Seat-relative: the opponent always sits at the top, the viewer at the bottom. */}
         <PlayerArea
           state={state}
-          playerIdx={1}
-          isMe={myIndex === 1}
+          playerIdx={opponentIdx}
+          isMe={false}
+          interactive={false}
           timeLeft={timeLeft}
-          canIDraw={canIDraw}
-          reserveBlocks={reserveBlocks}
-          onReserveBlocked={handleReserveBlocked}
-          onMove={onMove}
-          {...sharedProps}
+          canIDraw={false}
+          reserveBlocks={false}
+          onDraw={handleDraw}
+          {...renderProps}
         />
 
-        {/* Center: houses + foundations */}
-        <CenterArea state={state} flyingCards={flyingCards} cardEq={cardEq} {...sharedProps} />
+        <CenterArea state={state} flyingCards={flyingCards} {...renderProps} />
 
-        {/* My area */}
         <PlayerArea
           state={state}
-          playerIdx={0}
-          isMe={myIndex === 0}
+          playerIdx={myIndex}
+          isMe
+          interactive={isMyTurn}
           timeLeft={timeLeft}
           canIDraw={canIDraw}
           reserveBlocks={reserveBlocks}
-          onReserveBlocked={handleReserveBlocked}
-          onMove={onMove}
-          {...sharedProps}
+          onDraw={handleDraw}
+          {...renderProps}
         />
       </div>
 
-      <div className="game-actions">
-        {canIDraw && (
+      {state.status === 'InProgress' && (
+        <div className="game-actions">
           <button
+            type="button"
             className="game-btn game-btn-draw"
-            onClick={() => { playCardDraw(); onMove(moveDrawFromHand()); }}
+            onClick={handleDraw}
+            disabled={!canIDraw && !reserveBlocks}
+            title={reserveBlocks ? 'Your reserve card has a play — use it first' : undefined}
           >
             Draw
           </button>
-        )}
-        {canIDiscard && me?.staged_hand && (
           <button
+            type="button"
             className="game-btn game-btn-discard"
-            onClick={() => { playCardDiscard(); onMove(moveDiscardToWaste(me.staged_hand!)); }}
+            onClick={handleDiscard}
+            disabled={!canIDiscard}
+            title={stagedCard && isMyTurn && !canIDiscard ? 'This card still has a play' : undefined}
           >
             Discard to Waste
           </button>
-        )}
-        {!connected && <span className="game-disconnected">Connecting...</span>}
-      </div>
+          <span className="game-turn-hint">{isMyTurn ? 'Your turn' : "Opponent's turn"}</span>
+          {!connected && <span className="game-disconnected">Reconnecting…</span>}
+        </div>
+      )}
 
-      {/* Flying card animations */}
       {flyingCards.map((fc) => (
         <FlyingCardOverlay
           key={fc.id}
           flyingCard={fc}
-          boardRef={boardRef}
           getZoneRect={getZoneRect}
           onDone={() => removeFlyingCard(fc.id)}
         />

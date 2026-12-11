@@ -1,6 +1,10 @@
-import type { Card as CardType } from '../../game-types';
-import type { LegalMove } from '../../legal-moves';
+import type { KeyboardEvent } from 'react';
+import type { Card as CardType, Move, ZoneTarget } from '../../game-types';
+import { cardEquals } from '../../legal-moves';
+import type { LegalMove, MoveTarget } from '../../legal-moves';
 import {
+  moveDiscardToWaste,
+  movePlay,
   zoneFoundation,
   zoneHouse,
   zoneOpponentReserve,
@@ -8,45 +12,95 @@ import {
 } from '../../moves';
 import type { DropZone } from './types';
 
-export function cardEq(a: CardType, b: CardType): boolean {
-  return a.suit === b.suit && a.rank === b.rank && a.deck_id === b.deck_id;
+/** Legal moves that move a specific card somewhere (plays and discards). */
+export type CardMove = Extract<LegalMove, { type: 'play' } | { type: 'discard' }>;
+
+function isCardMove(m: LegalMove): m is CardMove {
+  return m.type === 'play' || m.type === 'discard';
 }
 
-export function legalMovesForCard(card: CardType, legalMoves: LegalMove[]): LegalMove[] {
-  return legalMoves.filter(
-    (m) => m.type === 'play' && m.card && cardEq(m.card, card),
-  );
+function zoneForTarget(target: MoveTarget): DropZone {
+  switch (target.type) {
+    case 'foundation':
+      return `foundation:${target.index}`;
+    case 'house':
+      return `house:${target.index}`;
+    case 'opponentReserve':
+      return `opponentReserve:${target.player}`;
+    case 'opponentWaste':
+      return `opponentWaste:${target.player}`;
+  }
+}
+
+function zoneForMove(m: CardMove): DropZone {
+  return m.type === 'discard' ? 'waste' : zoneForTarget(m.target);
+}
+
+export function movesForCard(card: CardType, legalMoves: LegalMove[]): CardMove[] {
+  return legalMoves.filter(isCardMove).filter((m) => cardEquals(m.card, card));
 }
 
 export function dropZonesForCard(card: CardType, legalMoves: LegalMove[]): Set<DropZone> {
-  const zones = new Set<DropZone>();
-  for (const m of legalMovesForCard(card, legalMoves)) {
-    if (!m.target) continue;
-    if (m.target.type === 'foundation') zones.add(`foundation:${m.target.index}`);
-    if (m.target.type === 'house') zones.add(`house:${m.target.index}`);
-    if (m.target.type === 'opponentReserve') zones.add(`opponentReserve:${m.target.player}`);
-    if (m.target.type === 'opponentWaste') zones.add(`opponentWaste:${m.target.player}`);
+  return new Set(movesForCard(card, legalMoves).map(zoneForMove));
+}
+
+export function findMoveForZone(
+  card: CardType,
+  zone: DropZone,
+  legalMoves: LegalMove[],
+): CardMove | undefined {
+  return movesForCard(card, legalMoves).find((m) => zoneForMove(m) === zone);
+}
+
+function toZoneTarget(target: MoveTarget): ZoneTarget {
+  switch (target.type) {
+    case 'foundation':
+      return zoneFoundation(target.index);
+    case 'house':
+      return zoneHouse(target.index);
+    case 'opponentReserve':
+      return zoneOpponentReserve(target.player);
+    case 'opponentWaste':
+      return zoneOpponentWaste(target.player);
   }
-  return zones;
 }
 
-export function matchZone(m: LegalMove, zone: DropZone): boolean {
-  if (!m.target) return false;
-  if (m.target.type === 'foundation' && zone === `foundation:${m.target.index}`) return true;
-  if (m.target.type === 'house' && zone === `house:${m.target.index}`) return true;
-  if (m.target.type === 'opponentReserve' && zone === `opponentReserve:${m.target.player}`) return true;
-  if (m.target.type === 'opponentWaste' && zone === `opponentWaste:${m.target.player}`) return true;
-  return false;
+export function toServerMove(m: CardMove): Move {
+  return m.type === 'discard' ? moveDiscardToWaste(m.card) : movePlay(m.card, toZoneTarget(m.target));
 }
 
-export const toZoneTarget = (
-  t:
-    | { type: 'foundation'; index: number }
-    | { type: 'house'; index: number }
-    | { type: 'opponentReserve' | 'opponentWaste'; player: number },
-) => {
-  if (t.type === 'foundation') return zoneFoundation(t.index);
-  if (t.type === 'house') return zoneHouse(t.index);
-  if (t.type === 'opponentReserve') return zoneOpponentReserve(t.player);
-  return zoneOpponentWaste(t.player);
-};
+/** The `data-zone` attribute of the element a logical drop zone is rendered as. */
+export function domZoneFor(zone: DropZone, myIndex: number): string {
+  if (zone === 'waste') return `waste-${myIndex}`;
+  if (zone.startsWith('opponentWaste:')) return `waste-${zone.slice('opponentWaste:'.length)}`;
+  return zone;
+}
+
+/** The `data-zone` attribute a server-side target lands on (for animating opponent moves). */
+export function domZoneForTarget(target: ZoneTarget): string {
+  if ('Foundation' in target) return `foundation:${target.Foundation.index}`;
+  if ('House' in target) return `house:${target.House.index}`;
+  if ('OpponentReserve' in target) return `opponentReserve:${target.OpponentReserve.player}`;
+  return `waste-${target.OpponentWaste.player}`;
+}
+
+export function zoneLabel(zone: DropZone, myIndex: number): string {
+  if (zone === 'waste') return 'Your waste pile (discard)';
+  const [kind, rawIndex] = zone.split(':');
+  const index = Number(rawIndex);
+  switch (kind) {
+    case 'foundation':
+      return `Foundation ${index + 1}`;
+    case 'house':
+      return `House ${index + 1}`;
+    case 'opponentReserve':
+      return index === myIndex ? 'Your reserve' : "Opponent's reserve";
+    default:
+      return "Opponent's waste pile";
+  }
+}
+
+/** Enter and Space activate buttons; anything else is left to the browser. */
+export function isActivationKey(e: KeyboardEvent): boolean {
+  return e.key === 'Enter' || e.key === ' ';
+}

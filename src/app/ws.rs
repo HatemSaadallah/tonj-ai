@@ -1,139 +1,285 @@
-use crate::app::match_manager::MatchCommand;
+//! `/ws/matches/:id`: one socket per player connection, bridged to the match actor.
+
+use crate::app::error::AppError;
+use crate::app::identity::resolve_identity;
+use crate::app::match_manager::{parse_state, MatchCommand, MatchHandle};
 use crate::app::state::{AppState, WsClientMessage, WsServerMessage};
 use crate::domain::rules::Move;
-use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
-use axum_extra::extract::cookie::CookieJar;
+use crate::infra::models::{MatchDocument, MatchStatus};
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Path, State, WebSocketUpgrade};
+use axum::response::Response;
+use axum_extra::extract::cookie::{CookieJar, PrivateCookieJar};
+use futures::stream::SplitSink;
 use futures::{SinkExt, StreamExt};
-use serde_json::json;
-use tokio::sync::oneshot;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::mpsc;
+
+/// Updates buffered per connection before a slow client is dropped.
+const OUTBOUND_BUFFER: usize = 64;
+
+static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 
 pub fn router() -> axum::Router<AppState> {
     axum::Router::new().route("/ws/matches/:id", axum::routing::get(ws_handler))
 }
 
-#[derive(serde::Deserialize)]
-struct GuestQuery {
-    guest_id: Option<String>,
+/// Who is on this socket and where its messages go.
+struct Connection {
+    conn_id: u64,
+    user_id: String,
+    seat: usize,
+    match_id: String,
+    /// `None` for a finished match: the final state is sent once and nothing more happens.
+    handle: Option<MatchHandle>,
 }
 
 async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(match_id): Path<String>,
-    Query(query): Query<GuestQuery>,
     jar: CookieJar,
-) -> impl IntoResponse {
-    let user_id = jar
-        .get("tonj_guest")
-        .map(|cookie| cookie.value().to_string())
-        .or_else(|| query.guest_id.clone())
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    private_jar: PrivateCookieJar,
+) -> Result<Response, AppError> {
+    let identity = resolve_identity(&state, &jar, &private_jar)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    let (match_doc, seat) = state
+        .matches
+        .member_match(&match_id, &identity.user_id)
+        .await?;
 
-    tracing::info!(match_id = %match_id, user_id = %user_id, "ws upgrade request");
-
-    let handle = match state.matches.handle_for(match_id.clone()).await {
-        Ok(handle) => handle,
-        Err(e) => {
-            tracing::warn!(match_id = %match_id, error = %e, "ws handle_for failed");
-            return StatusCode::NOT_FOUND.into_response();
-        }
+    // Finished matches need no actor: the socket just shows the final position.
+    let (handle, final_state) = if match_doc.status == MatchStatus::Finished {
+        (None, Some(final_state_message(&match_doc, seat)?))
+    } else {
+        (Some(state.matches.handle_for(&match_id).await?), None)
     };
-
-    tracing::info!(match_id = %match_id, "ws upgrading");
-    ws.on_upgrade(move |socket| handle_socket(socket, user_id, handle, match_id))
+    let connection = Connection {
+        conn_id: NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed),
+        user_id: identity.user_id,
+        seat,
+        match_id,
+        handle,
+    };
+    Ok(ws.on_upgrade(move |socket| run_socket(socket, connection, final_state)))
 }
 
-async fn handle_socket(
-    socket: axum::extract::ws::WebSocket,
-    user_id: String,
-    handle: crate::app::match_manager::MatchHandle,
-    match_id: String,
+fn final_state_message(
+    match_doc: &MatchDocument,
+    seat: usize,
+) -> Result<WsServerMessage, AppError> {
+    let game = parse_state(match_doc)?;
+    let view = game.to_viewer(
+        seat,
+        match_doc.mode.as_str(),
+        &match_doc.invite_code,
+        match_doc.ai_profile.as_deref(),
+    );
+    Ok(WsServerMessage::MatchState(view))
+}
+
+type Sink = SplitSink<WebSocket, Message>;
+
+async fn send_json(sink: &mut Sink, message: &WsServerMessage) -> Result<(), axum::Error> {
+    let text = serde_json::to_string(message).map_err(axum::Error::new)?;
+    sink.send(Message::Text(text)).await
+}
+
+async fn run_socket(
+    socket: WebSocket,
+    connection: Connection,
+    final_state: Option<WsServerMessage>,
 ) {
-    tracing::info!(match_id = %match_id, user_id = %user_id, "ws handle_socket started");
-    let (mut sender, mut receiver) = socket.split();
-    let mut events = handle.events.subscribe();
-
-    let _ = handle
-        .tx
-        .send(MatchCommand::Join {
-            user_id: user_id.clone(),
-        })
-        .await;
-
-    let (state_tx, state_rx) = oneshot::channel();
-    let _ = handle
-        .tx
-        .send(MatchCommand::GetState { reply: state_tx })
-        .await;
-    if let Ok(state) = state_rx.await {
-        tracing::info!(match_id = %match_id, "ws sending initial match_state");
-        let msg = WsServerMessage {
-            kind: "match_state".to_string(),
-            payload: serde_json::to_value(state).unwrap_or(json!({})),
+    let (mut sink, mut stream) = socket.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<WsServerMessage>(OUTBOUND_BUFFER);
+    let live = connection.handle.is_some();
+    if let Some(handle) = &connection.handle {
+        let subscribe = MatchCommand::Subscribe {
+            conn_id: connection.conn_id,
+            user_id: connection.user_id.clone(),
+            viewer_index: connection.seat,
+            tx: out_tx,
         };
-        let _ = sender
-            .send(axum::extract::ws::Message::Text(
-                serde_json::to_string(&msg).unwrap_or_default(),
-            ))
-            .await;
-    } else {
-        tracing::warn!(match_id = %match_id, "ws GetState failed");
+        if handle.tx.send(subscribe).await.is_err() {
+            // The actor stopped between lookup and subscribe; a reconnect respawns it.
+            let _ = sink.send(Message::Close(None)).await;
+            return;
+        }
     }
-
-    let join_msg = WsServerMessage {
-        kind: "match_event".to_string(),
-        payload: json!({ "event": "join_match", "user_id": user_id }),
-    };
-    let _ = sender
-        .send(axum::extract::ws::Message::Text(
-            serde_json::to_string(&join_msg).unwrap_or_default(),
-        ))
-        .await;
+    if let Some(message) = &final_state {
+        if send_json(&mut sink, message).await.is_err() {
+            return;
+        }
+    }
+    tracing::info!(match_id = %connection.match_id, conn_id = connection.conn_id, live, "ws connected");
 
     loop {
         tokio::select! {
-            Some(msg) = receiver.next() => {
-                if let Ok(axum::extract::ws::Message::Text(text)) = msg {
-                    if let Ok(client_msg) = serde_json::from_str::<WsClientMessage>(&text) {
-                        handle_client_message(user_id.clone(), client_msg, &handle).await;
+            incoming = stream.next() => {
+                let keep_open = match incoming {
+                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => false,
+                    Some(Ok(Message::Ping(data))) => sink.send(Message::Pong(data)).await.is_ok(),
+                    Some(Ok(Message::Text(text))) => match handle_text(&connection, &text).await {
+                        Some(reply) => send_json(&mut sink, &reply).await.is_ok(),
+                        None => true,
+                    },
+                    Some(Ok(Message::Binary(_) | Message::Pong(_))) => true,
+                };
+                if !keep_open {
+                    break;
+                }
+            }
+            outgoing = out_rx.recv(), if live => match outgoing {
+                Some(message) => {
+                    if send_json(&mut sink, &message).await.is_err() {
+                        break;
                     }
-                } else if msg.is_err() {
+                }
+                // The actor dropped us (stopped, or we fell too far behind): let the client reconnect.
+                None => {
+                    let _ = sink.send(Message::Close(None)).await;
                     break;
                 }
-            }
-            Ok(msg) = events.recv() => {
-                let payload = serde_json::to_string(&msg).unwrap_or_default();
-                if sender.send(axum::extract::ws::Message::Text(payload)).await.is_err() {
-                    break;
-                }
-            }
+            },
         }
+    }
+    unsubscribe(&connection).await;
+    tracing::info!(match_id = %connection.match_id, conn_id = connection.conn_id, "ws closed");
+}
+
+async fn unsubscribe(connection: &Connection) {
+    let Some(handle) = &connection.handle else {
+        return;
+    };
+    let command = MatchCommand::Unsubscribe {
+        conn_id: connection.conn_id,
+    };
+    if handle.tx.send(command).await.is_err() {
+        tracing::debug!(
+            conn_id = connection.conn_id,
+            "actor already stopped; nothing to unsubscribe"
+        );
     }
 }
 
-async fn handle_client_message(
-    user_id: String,
-    msg: WsClientMessage,
-    handle: &crate::app::match_manager::MatchHandle,
-) {
-    tracing::info!(kind = %msg.kind, payload = %msg.payload, "ws client message");
-    match msg.kind.as_str() {
-        "play_move" => {
-            tracing::info!(user_id = %user_id, raw_payload = %msg.payload, "ws play_move raw");
-            match serde_json::from_value::<Move>(msg.payload) {
-                Ok(mv) => {
-                    tracing::info!(user_id = %user_id, mv = ?mv, "ws play_move parsed ok");
-                    let _ = handle
-                        .tx
-                        .send(MatchCommand::PlayerMove { user_id, mv })
-                        .await;
-                }
-                Err(e) => tracing::warn!(user_id = %user_id, error = %e, "ws play_move parse FAILED"),
-            }
-        }
-        "ping" => {}
-        _ => {}
+/// What a client text frame asks for.
+#[derive(Debug, PartialEq)]
+enum ClientRequest {
+    Ping,
+    PlayMove(Move),
+    Resign,
+}
+
+fn parse_client_text(text: &str) -> Result<ClientRequest, &'static str> {
+    let message: WsClientMessage = serde_json::from_str(text).map_err(|_| "malformed message")?;
+    match message.kind.as_str() {
+        "ping" => Ok(ClientRequest::Ping),
+        "resign" => Ok(ClientRequest::Resign),
+        "play_move" => serde_json::from_value(message.payload)
+            .map(ClientRequest::PlayMove)
+            .map_err(|_| "invalid move"),
+        _ => Err("unknown message kind"),
+    }
+}
+
+/// Handle one client frame; returns a reply meant only for this client.
+async fn handle_text(connection: &Connection, text: &str) -> Option<WsServerMessage> {
+    let request = match parse_client_text(text) {
+        Ok(request) => request,
+        Err(reason) => return Some(WsServerMessage::error(reason)),
+    };
+    let command = match request {
+        ClientRequest::Ping => return Some(WsServerMessage::Pong {}),
+        ClientRequest::PlayMove(mv) => MatchCommand::PlayerMove {
+            conn_id: connection.conn_id,
+            user_id: connection.user_id.clone(),
+            mv,
+        },
+        ClientRequest::Resign => MatchCommand::Resign {
+            conn_id: connection.conn_id,
+            user_id: connection.user_id.clone(),
+        },
+    };
+    let Some(handle) = &connection.handle else {
+        return Some(WsServerMessage::error("match is finished"));
+    };
+    if handle.tx.send(command).await.is_err() {
+        return Some(WsServerMessage::error("match is no longer active"));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ping_parses_with_or_without_payload() {
+        assert_eq!(
+            parse_client_text(r#"{"kind":"ping","payload":{}}"#),
+            Ok(ClientRequest::Ping)
+        );
+        assert_eq!(
+            parse_client_text(r#"{"kind":"ping"}"#),
+            Ok(ClientRequest::Ping)
+        );
+    }
+
+    #[test]
+    fn resign_parses() {
+        assert_eq!(
+            parse_client_text(r#"{"kind":"resign","payload":{}}"#),
+            Ok(ClientRequest::Resign)
+        );
+    }
+
+    #[test]
+    fn play_move_parses_serde_tagged_moves() {
+        let draw = parse_client_text(r#"{"kind":"play_move","payload":"DrawFromHand"}"#);
+        assert_eq!(draw, Ok(ClientRequest::PlayMove(Move::DrawFromHand)));
+        let play = r#"{"kind":"play_move","payload":{"Play":{"card":{"suit":"Hearts","rank":"Ace","deck_id":0},"target":{"Foundation":{"index":2}}}}}"#;
+        assert!(matches!(
+            parse_client_text(play),
+            Ok(ClientRequest::PlayMove(Move::Play { .. }))
+        ));
+    }
+
+    #[test]
+    fn bad_frames_are_reported_not_ignored() {
+        assert_eq!(parse_client_text("not json"), Err("malformed message"));
+        assert_eq!(
+            parse_client_text(r#"{"kind":"play_move","payload":{"Fly":{}}}"#),
+            Err("invalid move")
+        );
+        assert_eq!(
+            parse_client_text(r#"{"kind":"teleport","payload":{}}"#),
+            Err("unknown message kind")
+        );
+    }
+
+    #[tokio::test]
+    async fn moves_on_a_finished_match_get_an_error_reply() {
+        let connection = Connection {
+            conn_id: 1,
+            user_id: "u1".into(),
+            seat: 0,
+            match_id: "m1".into(),
+            handle: None,
+        };
+        let reply = handle_text(&connection, r#"{"kind":"resign","payload":{}}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(reply).unwrap(),
+            serde_json::json!({ "kind": "error", "payload": { "reason": "match is finished" } })
+        );
+        let pong = handle_text(&connection, r#"{"kind":"ping","payload":{}}"#)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(pong).unwrap(),
+            serde_json::json!({ "kind": "pong", "payload": {} })
+        );
     }
 }

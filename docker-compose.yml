@@ -1,19 +1,39 @@
+# Local development stack.
+# Usage: docker compose up --build
+# Ports published to the host are bound to 127.0.0.1 so nothing is exposed on
+# the LAN except the dev UIs below.
+
 services:
   mongodb:
     image: mongo:7
     restart: unless-stopped
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
 
   ai-service:
     build: ./ai-service
     restart: unless-stopped
     ports:
-      - "3003:3003"
+      - "127.0.0.1:3003:3003"
+    environment:
+      AI_PROFILES_DIR: /app/ai_profiles
     volumes:
-      - ./ai-service/models:/app/models
+      - ./ai-service/models:/app/models:ro
+      - ./assets/ai_profiles:/app/ai_profiles:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3003/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
 
   backend-dev:
     build:
@@ -21,9 +41,19 @@ services:
       target: dev
     restart: unless-stopped
     env_file:
-      - .env.example
+      - path: .env
+        required: false
     environment:
-      - AI_SERVICE_URL=http://ai-service:3003
+      # Container-network addresses always win over a native-dev .env.
+      BIND_ADDR: 0.0.0.0:3000
+      MONGO_URI: mongodb://mongodb:27017
+      AI_SERVICE_URL: http://ai-service:3003
+      AI_PROFILES_DIR: /app/assets/ai_profiles
+      MONGO_DB: ${MONGO_DB:-tonj}
+      COOKIE_SECRET: ${COOKIE_SECRET:-dev-only-secret-please-change}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3001,http://localhost:3002,http://localhost:5173}
+      RUST_LOG: ${RUST_LOG:-info}
     ports:
       - "3002:3000"
     volumes:
@@ -32,8 +62,10 @@ services:
       - tonj-cargo-git:/usr/local/cargo/git
       - tonj-target:/app/target
     depends_on:
-      - mongodb
-      - ai-service
+      mongodb:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
 
   frontend-dev:
     build:

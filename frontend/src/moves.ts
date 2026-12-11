@@ -1,18 +1,14 @@
-import type { Card, ZoneTarget } from './game-types';
+import type { Card, Move, ZoneTarget } from './game-types';
 
-export function moveFlipWasteIntoHand(): unknown {
-  return { FlipWasteIntoHand: null };
-}
+export const moveFlipWasteIntoHand = (): Move => 'FlipWasteIntoHand';
 
-export function moveDrawFromHand(): unknown {
-  return { DrawFromHand: null };
-}
+export const moveDrawFromHand = (): Move => 'DrawFromHand';
 
-export function movePlay(card: Card, target: ZoneTarget): unknown {
+export function movePlay(card: Card, target: ZoneTarget): Move {
   return { Play: { card, target } };
 }
 
-export function moveDiscardToWaste(card: Card): unknown {
+export function moveDiscardToWaste(card: Card): Move {
   return { DiscardToWaste: { card } };
 }
 

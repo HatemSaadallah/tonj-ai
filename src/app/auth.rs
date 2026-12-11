@@ -1,354 +1,238 @@
-use crate::app::state::{AppState, AuthRequest, UserId};
-use crate::infra::db::{parse_session_cookie, session_cookie_value};
-use argon2::{password_hash::SaltString, Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use axum::extract::{Query, Request, State};
-use axum::http::{header, HeaderValue, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+//! Email/password accounts, sessions and guest identities.
+
+use crate::app::error::{ApiJson, AppError};
+use crate::app::identity::{
+    mint_guest, removal_cookie, resolve_identity, session_id, start_session, SESSION_COOKIE,
+};
+use crate::app::rate_limit::{client_ip, Endpoint};
+use crate::app::state::{AppState, AuthRequest};
+use argon2::password_hash::{self, SaltString};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
-use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
-use chrono::Utc;
+use axum_extra::extract::cookie::{CookieJar, PrivateCookieJar};
 use rand::thread_rng;
-use serde::Deserialize;
 use serde_json::json;
-use url::Url;
+use std::net::SocketAddr;
+use std::ops::RangeInclusive;
+
+const PASSWORD_LENGTH: RangeInclusive<usize> = 8..=128;
+/// RFC 5321 limit on a forward path.
+const MAX_EMAIL_LENGTH: usize = 254;
+
+/// Spend a rate-limit token for `endpoint` from the caller's IP.
+pub async fn check_rate_limit(
+    state: &AppState,
+    endpoint: Endpoint,
+    headers: &HeaderMap,
+    peer: Option<ConnectInfo<SocketAddr>>,
+) -> Result<(), AppError> {
+    let ip = client_ip(headers, peer.map(|ConnectInfo(addr)| addr));
+    let key = endpoint.key(ip.unwrap_or(std::net::Ipv4Addr::UNSPECIFIED.into()));
+    let allowed = state.rate_limiter.lock().await.allow(&key);
+    if allowed {
+        Ok(())
+    } else {
+        Err(AppError::TooManyRequests)
+    }
+}
+
+/// Trimmed, lowercased email with a non-empty local part and domain.
+pub fn normalize_email(raw: &str) -> Result<String, AppError> {
+    let invalid = || AppError::BadRequest("invalid email address".to_string());
+    let email = raw.trim().to_lowercase();
+    let (local, domain) = email.split_once('@').ok_or_else(invalid)?;
+    let well_formed = !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && email.len() <= MAX_EMAIL_LENGTH
+        && !email.chars().any(char::is_whitespace);
+    if well_formed {
+        Ok(email)
+    } else {
+        Err(invalid())
+    }
+}
+
+pub fn validate_password(password: &str) -> Result<(), AppError> {
+    if PASSWORD_LENGTH.contains(&password.chars().count()) {
+        Ok(())
+    } else {
+        Err(AppError::BadRequest(format!(
+            "password must be {} to {} characters",
+            PASSWORD_LENGTH.start(),
+            PASSWORD_LENGTH.end()
+        )))
+    }
+}
+
+/// Argon2 is deliberately slow, so it runs on the blocking pool, not an async worker.
+async fn hash_password(password: String) -> Result<String, AppError> {
+    let hashed = tokio::task::spawn_blocking(move || {
+        let salt = SaltString::generate(&mut thread_rng());
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
+    })
+    .await
+    .map_err(AppError::internal)?;
+    hashed.map_err(AppError::internal)
+}
+
+async fn verify_password(password: String, stored_hash: String) -> Result<bool, AppError> {
+    let verdict = tokio::task::spawn_blocking(move || -> Result<bool, password_hash::Error> {
+        let parsed = PasswordHash::new(&stored_hash)?;
+        Ok(Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok())
+    })
+    .await
+    .map_err(AppError::internal)?;
+    verdict.map_err(AppError::internal)
+}
 
 pub async fn register(
     State(state): State<AppState>,
-    Json(payload): Json<AuthRequest>,
-) -> Result<Response, StatusCode> {
-    let mut limiter = state.rate_limiter.write().await;
-    if !limiter.allow("register".to_string()) {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
+    peer: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    ApiJson(payload): ApiJson<AuthRequest>,
+) -> Result<Response, AppError> {
+    check_rate_limit(&state, Endpoint::Register, &headers, peer).await?;
+    let email = normalize_email(&payload.email)?;
+    validate_password(&payload.password)?;
+
+    if state.db.find_user_by_email(&email).await?.is_some() {
+        return Err(AppError::Conflict("email already registered".to_string()));
     }
-    drop(limiter);
-
-    if payload.email.trim().is_empty() || payload.password.len() < 8 {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-
-    if state
-        .db
-        .find_user_by_email(&payload.email)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .is_some()
-    {
-        return Err(StatusCode::CONFLICT);
-    }
-
-    let salt = SaltString::generate(&mut thread_rng());
-    let argon2 = Argon2::default();
-    let hash = argon2
-        .hash_password(payload.password.as_bytes(), &salt)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .to_string();
-
-    let user = state
-        .db
-        .create_user(&payload.email, &hash)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let session = state
-        .db
-        .create_session(user._id.clone())
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let mut jar = CookieJar::new();
-    let cookie = build_session_cookie(&state, &session._id);
-    jar = jar.add(cookie);
-
+    let hash = hash_password(payload.password).await?;
+    // The unique email index turns a concurrent duplicate into a 409 here too.
+    let user = state.db.create_user(&email, &hash).await?;
+    let jar = start_session(&state, jar, &user._id).await?;
     Ok((jar, Json(json!({ "id": user._id, "email": user.email }))).into_response())
 }
 
 pub async fn login(
     State(state): State<AppState>,
-    Json(payload): Json<AuthRequest>,
-) -> Result<Response, StatusCode> {
-    let mut limiter = state.rate_limiter.write().await;
-    if !limiter.allow("login".to_string()) {
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-    drop(limiter);
+    peer: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    ApiJson(payload): ApiJson<AuthRequest>,
+) -> Result<Response, AppError> {
+    check_rate_limit(&state, Endpoint::Login, &headers, peer).await?;
+    let email = normalize_email(&payload.email)?;
+    validate_password(&payload.password)?;
 
-    let Some(user) = state
+    let user = state
         .db
-        .find_user_by_email(&payload.email)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    else {
-        return Err(StatusCode::UNAUTHORIZED);
-    };
-
-    let Some(ref hash) = user.password_hash else {
-        return Err(StatusCode::UNAUTHORIZED); // Google user, cannot login with password
-    };
-    let parsed = PasswordHash::new(hash).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if Argon2::default()
-        .verify_password(payload.password.as_bytes(), &parsed)
-        .is_err()
-    {
-        return Err(StatusCode::UNAUTHORIZED);
+        .find_user_by_email(&email)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    // Google-only accounts have no password to check.
+    let stored_hash = user.password_hash.clone().ok_or(AppError::Unauthorized)?;
+    if !verify_password(payload.password, stored_hash).await? {
+        return Err(AppError::Unauthorized);
     }
 
-    let session = state
-        .db
-        .create_session(user._id.clone())
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let mut jar = CookieJar::new();
-    let cookie = build_session_cookie(&state, &session._id);
-    jar = jar.add(cookie);
-
+    let jar = start_session(&state, jar, &user._id).await?;
     Ok((jar, Json(json!({ "id": user._id, "email": user.email }))).into_response())
 }
 
-pub async fn logout(
-    State(state): State<AppState>,
-    jar: CookieJar,
-) -> Result<Response, StatusCode> {
-    if let Some(cookie) = jar.get("tonj_session") {
-        if let Some(session_id) = parse_session_cookie(cookie.value()) {
-            let _ = state.db.delete_session(&session_id).await;
+pub async fn logout(State(state): State<AppState>, jar: CookieJar) -> Response {
+    if let Some(session_id) = session_id(&jar) {
+        // Still clear the cookie: the user asked to sign out on this device.
+        if let Err(err) = state.db.delete_session(&session_id).await {
+            tracing::error!(error = %err, "failed to delete session on logout");
         }
     }
-    let jar = jar.remove(Cookie::from("tonj_session"));
-    Ok((jar, StatusCode::NO_CONTENT).into_response())
+    let jar = jar.remove(removal_cookie(SESSION_COOKIE));
+    (jar, StatusCode::NO_CONTENT).into_response()
 }
 
 pub async fn me(
     State(state): State<AppState>,
     jar: CookieJar,
-) -> Result<Response, StatusCode> {
-    let Some(session_id) = jar
-        .get("tonj_session")
-        .and_then(|cookie| parse_session_cookie(cookie.value()))
-    else {
-        return Err(StatusCode::UNAUTHORIZED);
-    };
-
-    let Some(session) = state
-        .db
-        .get_session(&session_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    else {
-        return Err(StatusCode::UNAUTHORIZED);
-    };
-
-    if session.expires_at < Utc::now() {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-
-    Ok(Json(json!({ "user_id": session.user_id })).into_response())
+    private_jar: PrivateCookieJar,
+) -> Result<Response, AppError> {
+    let identity = resolve_identity(&state, &jar, &private_jar)
+        .await?
+        .filter(|identity| identity.authenticated)
+        .ok_or(AppError::Unauthorized)?;
+    Ok(Json(json!({ "user_id": identity.user_id, "email": identity.email })).into_response())
 }
 
-pub async fn google_redirect(State(state): State<AppState>) -> Result<Response, StatusCode> {
-    let (Some(client_id), Some(_client_secret)) = (
-        &state.config.google_client_id,
-        &state.config.google_client_secret,
-    ) else {
-        return Err(StatusCode::BAD_REQUEST); // Google OAuth not configured
-    };
-
-    let base_url = state.config.base_url.trim_end_matches('/');
-    let redirect_uri = format!("{}/api/auth/google/callback", base_url);
-    let auth_url = Url::parse_with_params(
-        "https://accounts.google.com/o/oauth2/v2/auth",
-        &[
-            ("client_id", client_id.as_str()),
-            ("redirect_uri", &redirect_uri),
-            ("response_type", "code"),
-            ("scope", "openid email profile"),
-            ("access_type", "offline"),
-            ("prompt", "consent"),
-        ],
-    )
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Redirect::temporary(auth_url.as_str()).into_response())
-}
-
-#[derive(Deserialize)]
-pub struct GoogleCallbackQuery {
-    code: Option<String>,
-    error: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct GoogleTokenResponse {
-    access_token: String,
-}
-
-#[derive(Deserialize)]
-struct GoogleUserInfo {
-    sub: String,
-    email: String,
-}
-
-pub async fn google_callback(
-    State(state): State<AppState>,
-    Query(query): Query<GoogleCallbackQuery>,
-) -> Result<Response, StatusCode> {
-    if let Some(err) = &query.error {
-        tracing::warn!("Google OAuth error: {}", err);
-        return Ok(Redirect::to("/login").into_response());
-    }
-
-    let Some(code) = &query.code else {
-        return Ok(Redirect::to("/login").into_response());
-    };
-
-    let (Some(client_id), Some(client_secret)) = (
-        &state.config.google_client_id,
-        &state.config.google_client_secret,
-    ) else {
-        return Err(StatusCode::BAD_REQUEST);
-    };
-
-    let base_url = state.config.base_url.trim_end_matches('/');
-    let redirect_uri = format!("{}/api/auth/google/callback", base_url);
-
-    let client = reqwest::Client::new();
-    let token_res: GoogleTokenResponse = client
-        .post("https://oauth2.googleapis.com/token")
-        .form(&[
-            ("code", code.as_str()),
-            ("client_id", client_id.as_str()),
-            ("client_secret", client_secret.as_str()),
-            ("redirect_uri", &redirect_uri),
-            ("grant_type", "authorization_code"),
-        ])
-        .send()
-        .await
-        .map_err(|e| {
-            tracing::error!("Google token exchange failed: {}", e);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .json()
-        .await
-        .map_err(|e| {
-            tracing::error!("Google token parse failed: {}", e);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    let user_info: GoogleUserInfo = client
-        .get("https://www.googleapis.com/oauth2/v3/userinfo")
-        .bearer_auth(&token_res.access_token)
-        .send()
-        .await
-        .map_err(|e| {
-            tracing::error!("Google userinfo fetch failed: {}", e);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?
-        .json()
-        .await
-        .map_err(|e| {
-            tracing::error!("Google userinfo parse failed: {}", e);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    let user = state
-        .db
-        .create_or_update_google_user(&user_info.sub, &user_info.email)
-        .await
-        .map_err(|e| {
-            tracing::error!("Google user create failed: {}", e);
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    let session = state
-        .db
-        .create_session(user._id.clone())
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let mut jar = CookieJar::new();
-    let cookie = build_session_cookie(&state, &session._id);
-    jar = jar.add(cookie);
-
-    Ok((jar, Redirect::to("/")).into_response())
-}
-
-pub async fn ensure_guest(
+/// The caller's identity, creating an encrypted guest cookie when there is none.
+pub async fn guest(
     State(state): State<AppState>,
     jar: CookieJar,
-    mut req: Request,
-    next: axum::middleware::Next,
-) -> Result<Response, StatusCode> {
-    // Prefer logged-in session over guest
-    let user_id = if let Some(session_id) = jar
-        .get("tonj_session")
-        .and_then(|c| parse_session_cookie(c.value()))
-    {
-        if let Ok(Some(session)) = state.db.get_session(&session_id).await {
-            if session.expires_at >= Utc::now() {
-                Some(session.user_id)
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let user_id = user_id.unwrap_or_else(|| {
-        jar.get("tonj_guest")
-            .map(|c| c.value().to_string())
-            .or_else(|| {
-                req.headers()
-                    .get("x-guest-id")
-                    .and_then(|v| v.to_str().ok())
-                    .map(|s| s.to_string())
-            })
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
-    });
-
-    req.headers_mut().insert(
-        header::HeaderName::from_static("x-user-id"),
-        HeaderValue::from_str(&user_id).unwrap(),
-    );
-    req.extensions_mut().insert(UserId(user_id));
-    Ok(next.run(req).await)
-}
-
-fn build_session_cookie(state: &AppState, session_id: &str) -> Cookie<'static> {
-    let mut cookie = Cookie::new("tonj_session", session_cookie_value(session_id));
-    cookie.set_http_only(true);
-    cookie.set_secure(state.config.cookie_secure);
-    cookie.set_same_site(SameSite::Lax);
-    cookie.set_path("/");
-    cookie
-}
-
-pub fn build_guest_cookie(state: &AppState, guest_id: String) -> Cookie<'static> {
-    let mut cookie = Cookie::new("tonj_guest", guest_id);
-    cookie.set_http_only(true);
-    cookie.set_secure(state.config.cookie_secure);
-    cookie.set_same_site(SameSite::Lax);
-    cookie.set_path("/");
-    cookie
-}
-
-impl crate::app::state::RateLimiter {
-    pub fn allow(&mut self, key: String) -> bool {
-        let now = Utc::now();
-        let bucket = self.buckets.entry(key).or_insert(crate::app::state::TokenBucket {
-            tokens: self.capacity,
-            last_refill: now,
+    private_jar: PrivateCookieJar,
+) -> Result<Response, AppError> {
+    if let Some(identity) = resolve_identity(&state, &jar, &private_jar).await? {
+        let body = json!({
+            "guest_id": identity.user_id,
+            "authenticated": identity.authenticated,
+            "email": identity.email,
         });
-        let elapsed = (now - bucket.last_refill).num_seconds().max(0) as f64;
-        let refill = elapsed * self.refill_per_second;
-        bucket.tokens = (bucket.tokens + refill).min(self.capacity);
-        bucket.last_refill = now;
-        if bucket.tokens >= 1.0 {
-            bucket.tokens -= 1.0;
-            true
-        } else {
-            false
+        return Ok(Json(body).into_response());
+    }
+    let (guest_id, private_jar) = mint_guest(&state, private_jar);
+    let body = json!({ "guest_id": guest_id, "authenticated": false, "email": null });
+    Ok((private_jar, Json(body)).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn email_is_trimmed_and_lowercased() {
+        assert_eq!(
+            normalize_email("  Alice@Example.COM ").unwrap(),
+            "alice@example.com"
+        );
+    }
+
+    #[test]
+    fn malformed_emails_are_rejected() {
+        for bad in [
+            "",
+            "   ",
+            "alice",
+            "@example.com",
+            "alice@",
+            "a@b@c",
+            "a b@c.d",
+        ] {
+            assert!(normalize_email(bad).is_err(), "accepted {bad:?}");
         }
+        let too_long = format!("{}@example.com", "a".repeat(250));
+        assert!(normalize_email(&too_long).is_err());
+    }
+
+    #[test]
+    fn password_length_bounds_are_inclusive() {
+        assert!(validate_password(&"x".repeat(7)).is_err());
+        assert!(validate_password(&"x".repeat(8)).is_ok());
+        assert!(validate_password(&"x".repeat(128)).is_ok());
+        assert!(validate_password(&"x".repeat(129)).is_err());
+    }
+
+    #[tokio::test]
+    async fn hashed_password_verifies_and_wrong_password_does_not() {
+        let hash = hash_password("correct horse".to_string()).await.unwrap();
+        assert!(verify_password("correct horse".to_string(), hash.clone())
+            .await
+            .unwrap());
+        assert!(!verify_password("wrong horse!".to_string(), hash)
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn corrupt_stored_hash_is_an_internal_error() {
+        let result = verify_password("whatever1".to_string(), "not-a-hash".to_string()).await;
+        assert!(matches!(result, Err(AppError::Internal(_))));
     }
 }

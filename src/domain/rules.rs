@@ -3,13 +3,18 @@
 //! reserve (13, top visible), hand, waste. Tonj = opponent interrupt.
 
 use rand::seq::SliceRandom;
-use rand::thread_rng;
+use rand::{thread_rng, Rng};
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
+pub use super::viewer::{display_name, ViewerGameState, ViewerPlayerState};
+
 /// Turn duration in seconds.
 pub const TURN_TIME_SECS: u64 = 20;
+
+pub const HOUSE_COUNT: usize = 8;
+pub const FOUNDATION_COUNT: usize = 8;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Suit {
@@ -68,7 +73,7 @@ pub struct Card {
     pub deck_id: u8,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RulesConfig {
     pub reserve_size: usize,
 }
@@ -87,7 +92,7 @@ pub enum GameStatus {
 }
 
 /// Per player: reserve (13), hand/stock (35), waste
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlayerState {
     pub id: String,
     pub deck_id: u8,
@@ -101,26 +106,29 @@ pub struct PlayerState {
     pub waste: Vec<Card>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Foundation {
     pub suit: Option<Suit>,
     pub cards: Vec<Card>,
 }
 
 /// 8 shared houses (tableau). Index 0-3 from player 0's deal, 4-7 from player 1.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GameState {
     pub config: RulesConfig,
     pub status: GameStatus,
     pub turn_player: usize,
     pub players: [PlayerState; 2],
     /// 8 shared houses (tableau). Both players play on any.
-    pub houses: [Vec<Card>; 8],
+    pub houses: [Vec<Card>; HOUSE_COUNT],
     /// 8 foundations (Ace→King by suit). Center.
-    pub foundations: [Foundation; 8],
+    pub foundations: [Foundation; FOUNDATION_COUNT],
     pub last_event: Option<GameEvent>,
     /// Unix timestamp (ms) when the current turn expires. `None` if game not in progress.
     pub turn_deadline_ms: Option<u64>,
+    /// Seat index of the winner once the game is finished.
+    #[serde(default)]
+    pub winner: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -137,32 +145,61 @@ pub enum Move {
     FlipWasteIntoHand,
     /// Draw (reveal) the top card from hand to staged. Hand must have cards.
     DrawFromHand,
-    Play { card: Card, target: ZoneTarget },
-    DiscardToWaste { card: Card },
+    Play {
+        card: Card,
+        target: ZoneTarget,
+    },
+    DiscardToWaste {
+        card: Card,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum GameEvent {
-    CardPlayed { player: usize, card: Card, target: ZoneTarget },
-    Discarded { player: usize, card: Card },
+    CardPlayed {
+        player: usize,
+        card: Card,
+        target: ZoneTarget,
+    },
+    Discarded {
+        player: usize,
+        card: Card,
+    },
     /// Waste flipped into hand (no card drawn)
-    FlipWasteIntoHand { player: usize },
+    FlipWasteIntoHand {
+        player: usize,
+    },
     /// Player drew a card from hand (staged for play or discard)
-    DrawFromHand { player: usize },
-    /// Auto-Tonj: player missed a mandatory foundation play, turn stolen.
-    Tonj { player: usize },
-    TurnPassed { next_player: usize },
-    GameEnd { winner: usize },
+    DrawFromHand {
+        player: usize,
+    },
+    /// Auto-Tonj: the other player missed a mandatory foundation play and
+    /// `player` (who now has the turn) stole it.
+    Tonj {
+        player: usize,
+        #[serde(default)]
+        missed_card: Option<Card>,
+    },
+    TurnPassed {
+        next_player: usize,
+    },
+    GameEnd {
+        winner: usize,
+    },
+    Resigned {
+        player: usize,
+        winner: usize,
+    },
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CardSource {
     House(usize),
     Reserve,
     StagedHand,
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Error, PartialEq, Eq)]
 pub enum RulesError {
     #[error("illegal move")]
     IllegalMove,
@@ -170,17 +207,28 @@ pub enum RulesError {
     CardNotAvailable,
     #[error("game already finished")]
     GameFinished,
+    #[error("game is not waiting for players")]
+    NotWaitingForPlayers,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
+pub(crate) fn now_ms() -> u64 {
+    let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+        .unwrap_or_default();
+    u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn deadline_from_now() -> Option<u64> {
     Some(now_ms() + TURN_TIME_SECS * 1000)
+}
+
+/// The other seat, or `None` when `player` is not a valid seat.
+fn opponent_of(player: usize) -> Option<usize> {
+    match player {
+        0 => Some(1),
+        1 => Some(0),
+        _ => None,
+    }
 }
 
 impl GameState {
@@ -190,20 +238,27 @@ impl GameState {
     }
 
     pub fn new(player_a: &str, player_b: &str, config: RulesConfig) -> Self {
+        Self::new_with_rng(player_a, player_b, config, &mut thread_rng())
+    }
+
+    /// Deal a game with a caller-supplied RNG (seeded RNGs give reproducible deals).
+    pub fn new_with_rng<R: Rng + ?Sized>(
+        player_a: &str,
+        player_b: &str,
+        config: RulesConfig,
+        rng: &mut R,
+    ) -> Self {
         let mut deck_a = standard_deck(0);
         let mut deck_b = standard_deck(1);
-        deck_a.shuffle(&mut thread_rng());
-        deck_b.shuffle(&mut thread_rng());
+        deck_a.shuffle(rng);
+        deck_b.shuffle(rng);
 
-        let (reserve_a, houses_a, hand_a) = deal_player(&mut deck_a, config.reserve_size, 0);
-        let (reserve_b, houses_b, hand_b) = deal_player(&mut deck_b, config.reserve_size, 1);
+        let (reserve_a, houses_a, hand_a) = deal_player(&mut deck_a, config.reserve_size);
+        let (reserve_b, houses_b, hand_b) = deal_player(&mut deck_b, config.reserve_size);
 
-        let mut houses: [Vec<Card>; 8] = Default::default();
-        for (i, h) in houses_a.into_iter().enumerate() {
-            houses[i] = vec![h];
-        }
-        for (i, h) in houses_b.into_iter().enumerate() {
-            houses[4 + i] = vec![h];
+        let mut houses: [Vec<Card>; HOUSE_COUNT] = Default::default();
+        for (i, card) in houses_a.into_iter().chain(houses_b).enumerate() {
+            houses[i] = vec![card];
         }
 
         let first = who_starts(&reserve_a, &reserve_b);
@@ -213,22 +268,8 @@ impl GameState {
             status: GameStatus::InProgress,
             turn_player: first,
             players: [
-                PlayerState {
-                    id: player_a.to_string(),
-                    deck_id: 0,
-                    reserve: reserve_a,
-                    hand: hand_a,
-                    staged_hand: None,
-                    waste: Vec::new(),
-                },
-                PlayerState {
-                    id: player_b.to_string(),
-                    deck_id: 1,
-                    reserve: reserve_b,
-                    hand: hand_b,
-                    staged_hand: None,
-                    waste: Vec::new(),
-                },
+                new_player(player_a, 0, reserve_a, hand_a),
+                new_player(player_b, 1, reserve_b, hand_b),
             ],
             houses,
             foundations: std::array::from_fn(|_| Foundation {
@@ -237,181 +278,226 @@ impl GameState {
             }),
             last_event: None,
             turn_deadline_ms: deadline_from_now(),
+            winner: None,
         }
+    }
+
+    /// A dealt game whose second seat is still empty. No turn timer runs until
+    /// [`GameState::start_waiting_game`] fills the seat.
+    pub fn new_waiting(player_a: &str, config: RulesConfig) -> Self {
+        let mut game = Self::new(player_a, "", config);
+        game.status = GameStatus::WaitingForPlayers;
+        game.turn_deadline_ms = None;
+        game
+    }
+
+    /// Seat the second player and start the clock.
+    pub fn start_waiting_game(&mut self, player_b: &str) -> Result<(), RulesError> {
+        if self.status != GameStatus::WaitingForPlayers {
+            return Err(RulesError::NotWaitingForPlayers);
+        }
+        self.players[1].id = player_b.to_string();
+        self.status = GameStatus::InProgress;
+        self.reset_deadline();
+        Ok(())
+    }
+
+    /// `player` concedes; the opponent wins immediately.
+    pub fn resign(&mut self, player: usize) -> Result<(), RulesError> {
+        let winner = opponent_of(player).ok_or(RulesError::IllegalMove)?;
+        match self.status {
+            GameStatus::InProgress => {}
+            GameStatus::Finished => return Err(RulesError::GameFinished),
+            GameStatus::WaitingForPlayers => return Err(RulesError::IllegalMove),
+        }
+        self.winner = Some(winner);
+        self.status = GameStatus::Finished;
+        self.turn_deadline_ms = None;
+        self.last_event = Some(GameEvent::Resigned { player, winner });
+        Ok(())
     }
 
     pub fn legal_moves(&self, player: usize) -> Vec<Move> {
         if self.status != GameStatus::InProgress || player != self.turn_player {
             return Vec::new();
         }
-        self.legal_moves_inner(player)
-    }
-
-    fn legal_moves_inner(&self, player: usize) -> Vec<Move> {
         let mut moves = Vec::new();
-        let me = &self.players[player];
-        let available = self.available_cards(player);
-        for card in available {
-            for i in 0..8 {
-                if self.can_play_to_foundation(*card, i) {
-                    moves.push(Move::Play {
-                        card: *card,
-                        target: ZoneTarget::Foundation { index: i },
-                    });
+        for (card, source) in self.available_cards(player) {
+            for target in all_targets(player) {
+                if self.play_is_legal(player, card, source, &target) {
+                    moves.push(Move::Play { card, target });
                 }
-            }
-            for i in 0..8 {
-                if self.can_play_to_house(*card, i) {
-                    moves.push(Move::Play {
-                        card: *card,
-                        target: ZoneTarget::House { index: i },
-                    });
-                }
-            }
-            let opp = 1 - player;
-            if self.can_load_opponent_reserve(*card, opp) {
-                moves.push(Move::Play {
-                    card: *card,
-                    target: ZoneTarget::OpponentReserve { player: opp },
-                });
-            }
-            if self.can_load_opponent_waste(*card, opp) {
-                moves.push(Move::Play {
-                    card: *card,
-                    target: ZoneTarget::OpponentWaste { player: opp },
-                });
             }
         }
         if self.must_discard(player) {
-            if let Some(card) = me.staged_hand {
+            if let Some(card) = self.players[player].staged_hand {
                 moves.push(Move::DiscardToWaste { card });
             }
         }
-        if self.can_flip_waste(player) && !self.must_discard(player) {
+        if self.can_flip_waste(player) {
             moves.push(Move::FlipWasteIntoHand);
         }
-        if self.can_draw_from_hand(player) && !self.must_discard(player) {
+        if self.can_draw_from_hand(player) {
             moves.push(Move::DrawFromHand);
         }
         moves
     }
 
-    fn available_cards(&self, player: usize) -> Vec<&Card> {
+    /// Cards `player` may move right now with where each one comes from.
+    /// A drawn (staged) card is exclusive: nothing else may move until it is played or discarded.
+    fn available_cards(&self, player: usize) -> Vec<(Card, CardSource)> {
         let me = &self.players[player];
-        // If a card was drawn from the hand, only that card can be played.
-        if let Some(ref c) = me.staged_hand {
-            return vec![c];
+        if let Some(card) = me.staged_hand {
+            return vec![(card, CardSource::StagedHand)];
         }
-        let mut cards = Vec::new();
-        for house in &self.houses {
-            if let Some(top) = house.last() {
-                cards.push(top);
-            }
-        }
-        if let Some(top) = me.reserve.last() {
-            cards.push(top);
+        let mut cards: Vec<(Card, CardSource)> = self
+            .houses
+            .iter()
+            .enumerate()
+            .filter_map(|(i, house)| house.last().map(|&top| (top, CardSource::House(i))))
+            .collect();
+        if let Some(&top) = me.reserve.last() {
+            cards.push((top, CardSource::Reserve));
         }
         cards
+    }
+
+    fn source_of(&self, player: usize, card: Card) -> Option<CardSource> {
+        self.available_cards(player)
+            .into_iter()
+            .find(|(available, _)| *available == card)
+            .map(|(_, source)| source)
+    }
+
+    /// Whether the reserve top has somewhere to go; if so it blocks drawing and flipping.
+    fn reserve_blocks(&self, player: usize) -> bool {
+        self.players[player]
+            .reserve
+            .last()
+            .is_some_and(|&top| self.card_has_any_play(top, CardSource::Reserve, player))
     }
 
     /// Flip waste into hand: hand empty, waste non-empty. Reserve blocks if it has a play.
     fn can_flip_waste(&self, player: usize) -> bool {
         let me = &self.players[player];
-        if me.staged_hand.is_some() {
-            return false;
-        }
-        if !me.hand.is_empty() || me.waste.is_empty() {
-            return false;
-        }
-        if let Some(&reserve_top) = me.reserve.last() {
-            if self.card_has_any_play(reserve_top, player) {
-                return false;
-            }
-        }
-        true
+        me.staged_hand.is_none()
+            && me.hand.is_empty()
+            && !me.waste.is_empty()
+            && !self.reserve_blocks(player)
     }
 
     /// Draw from hand: hand has cards (flip must have happened first if hand was empty).
     fn can_draw_from_hand(&self, player: usize) -> bool {
         let me = &self.players[player];
-        if me.staged_hand.is_some() {
-            return false;
-        }
-        if let Some(&reserve_top) = me.reserve.last() {
-            if self.card_has_any_play(reserve_top, player) {
-                return false;
-            }
-        }
-        !me.hand.is_empty()
+        me.staged_hand.is_none() && !me.hand.is_empty() && !self.reserve_blocks(player)
     }
 
-    fn card_has_any_play(&self, card: Card, player: usize) -> bool {
-        for i in 0..8 {
-            if self.can_play_to_foundation(card, i) || self.can_play_to_house(card, i) {
-                return true;
-            }
-        }
-        let opp = 1 - player;
-        self.can_load_opponent_reserve(card, opp) || self.can_load_opponent_waste(card, opp)
+    fn card_has_any_play(&self, card: Card, source: CardSource, player: usize) -> bool {
+        all_targets(player)
+            .iter()
+            .any(|target| self.play_is_legal(player, card, source, target))
     }
 
     /// Staged hand must be discarded when it has no valid play anywhere.
-    /// Uses card_has_any_play directly to avoid infinite recursion with legal_moves_inner.
     fn must_discard(&self, player: usize) -> bool {
-        let me = &self.players[player];
-        let Some(staged) = me.staged_hand else {
+        self.players[player]
+            .staged_hand
+            .is_some_and(|staged| !self.card_has_any_play(staged, CardSource::StagedHand, player))
+    }
+
+    /// The single source of truth for whether `card` may move from `source` to `target`.
+    fn play_is_legal(
+        &self,
+        player: usize,
+        card: Card,
+        source: CardSource,
+        target: &ZoneTarget,
+    ) -> bool {
+        match *target {
+            ZoneTarget::Foundation { index } => self.can_play_to_foundation(card, index),
+            ZoneTarget::House { index } => {
+                self.can_play_to_house(card, index) && !self.is_pointless_house_move(source, index)
+            }
+            ZoneTarget::OpponentReserve { player: opp } => {
+                opponent_of(player) == Some(opp) && self.can_load_opponent_reserve(card, opp)
+            }
+            ZoneTarget::OpponentWaste { player: opp } => {
+                opponent_of(player) == Some(opp) && self.can_load_opponent_waste(card, opp)
+            }
+        }
+    }
+
+    /// Moving a card back onto its own house, or shuffling a lone house card
+    /// into another empty house, changes nothing and only burns the clock.
+    fn is_pointless_house_move(&self, source: CardSource, target_idx: usize) -> bool {
+        let CardSource::House(source_idx) = source else {
             return false;
         };
-        !self.card_has_any_play(staged, player)
+        if source_idx == target_idx {
+            return true;
+        }
+        let source_is_singleton = self.houses[source_idx].len() == 1;
+        let target_is_empty = self.houses.get(target_idx).is_some_and(Vec::is_empty);
+        source_is_singleton && target_is_empty
     }
 
     fn can_play_to_foundation(&self, card: Card, index: usize) -> bool {
-        let f = &self.foundations[index];
-        if f.cards.is_empty() {
-            return card.rank == Rank::Ace;
+        let Some(foundation) = self.foundations.get(index) else {
+            return false;
+        };
+        match foundation.cards.last() {
+            None => card.rank == Rank::Ace,
+            Some(top) => top.suit == card.suit && top.rank as u8 + 1 == card.rank as u8,
         }
-        let top = f.cards.last().unwrap();
-        top.suit == card.suit && (top.rank as u8).saturating_add(1) == card.rank as u8
     }
 
     fn can_play_to_house(&self, card: Card, index: usize) -> bool {
-        let house = &self.houses[index];
-        if house.is_empty() {
-            return true;
+        let Some(house) = self.houses.get(index) else {
+            return false;
+        };
+        match house.last() {
+            None => true,
+            Some(top) => {
+                top.suit.color() != card.suit.color() && top.rank as u8 == card.rank as u8 + 1
+            }
         }
-        let top = house.last().unwrap();
-        top.suit.color() != card.suit.color() && top.rank as u8 == (card.rank as u8).saturating_add(1)
     }
 
     fn can_load_opponent_reserve(&self, card: Card, opp: usize) -> bool {
-        let opp_reserve = &self.players[opp].reserve;
-        let Some(top) = opp_reserve.last() else {
-            return false;
-        };
-        top.suit == card.suit && rank_adjacent(top.rank, card.rank)
+        self.players
+            .get(opp)
+            .and_then(|p| p.reserve.last())
+            .is_some_and(|top| top.suit == card.suit && rank_adjacent(top.rank, card.rank))
     }
 
     fn can_load_opponent_waste(&self, card: Card, opp: usize) -> bool {
-        let opp_waste = &self.players[opp].waste;
-        let Some(top) = opp_waste.last() else {
-            return false;
-        };
-        top.suit == card.suit && rank_adjacent(top.rank, card.rank)
+        self.players
+            .get(opp)
+            .and_then(|p| p.waste.last())
+            .is_some_and(|top| top.suit == card.suit && rank_adjacent(top.rank, card.rank))
     }
 
-    /// Check if the current player has any foundation play available right now.
+    /// Check if the player has any foundation play available right now.
     pub fn has_foundation_play(&self, player: usize) -> bool {
-        let available = self.available_cards(player);
-        for card in &available {
-            for i in 0..8 {
-                if self.can_play_to_foundation(**card, i) {
-                    return true;
-                }
-            }
-        }
-        false
+        self.first_foundation_playable_card(player).is_some()
     }
 
+    /// The first available card of `player` that fits on a foundation.
+    pub fn first_foundation_playable_card(&self, player: usize) -> Option<Card> {
+        if player >= self.players.len() {
+            return None;
+        }
+        self.available_cards(player)
+            .into_iter()
+            .map(|(card, _)| card)
+            .find(|&card| self.fits_any_foundation(card))
+    }
+
+    fn fits_any_foundation(&self, card: Card) -> bool {
+        (0..FOUNDATION_COUNT).any(|i| self.can_play_to_foundation(card, i))
+    }
+
+    /// Validate and apply a move. On error the state is left untouched.
     pub fn apply_move(&mut self, player: usize, mv: Move) -> Result<(), RulesError> {
         if self.status != GameStatus::InProgress {
             return Err(RulesError::GameFinished);
@@ -419,184 +505,151 @@ impl GameState {
         if player != self.turn_player {
             return Err(RulesError::IllegalMove);
         }
-        let result = match mv {
-            Move::FlipWasteIntoHand => {
-                if self.players[player].staged_hand.is_some() {
-                    return Err(RulesError::IllegalMove);
-                }
-                let me = &mut self.players[player];
-                if !me.hand.is_empty() || me.waste.is_empty() {
-                    return Err(RulesError::IllegalMove);
-                }
-                std::mem::swap(&mut me.hand, &mut me.waste);
-                me.hand.reverse();
-                self.last_event = Some(GameEvent::FlipWasteIntoHand { player });
-                Ok(())
-            }
-            Move::DrawFromHand => {
-                if self.players[player].staged_hand.is_some() {
-                    return Err(RulesError::IllegalMove);
-                }
-                let triggers_tonj = self.has_foundation_play(player);
-                let me = &mut self.players[player];
-                if me.hand.is_empty() {
-                    return Err(RulesError::IllegalMove);
-                }
-                let card = me.hand.pop().unwrap();
-                me.staged_hand = Some(card);
-                if triggers_tonj {
-                    self.turn_player = 1 - player;
-                    self.maybe_flip_waste_into_hand(self.turn_player);
-                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                } else {
-                    self.last_event = Some(GameEvent::DrawFromHand { player });
-                }
-                Ok(())
-            }
-            Move::Play { card, target } => {
-                let is_foundation = matches!(target, ZoneTarget::Foundation { .. });
-                // Tonj only when the card we're playing could have gone to foundation (we played it elsewhere).
-                // Don't tonj for "other" foundation plays—e.g. playing reserve top reveals a fit underneath;
-                // the revealed card wasn't visible/playable when we made our move.
-                let card_could_go_to_foundation = (0..8).any(|i| self.can_play_to_foundation(card, i));
-                let triggers_tonj = !is_foundation && card_could_go_to_foundation;
-                self.play_card(player, card, target.clone())?;
-                self.last_event = Some(GameEvent::CardPlayed {
-                    player,
-                    card,
-                    target,
-                });
-                self.check_win();
-                if triggers_tonj {
-                    self.turn_player = 1 - player;
-                    self.maybe_flip_waste_into_hand(self.turn_player);
-                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                } else {
-                    self.maybe_end_turn(player);
-                }
-                Ok(())
-            }
-            Move::DiscardToWaste { card } => {
-                let triggers_tonj = self.has_foundation_play(player);
-                let me = &mut self.players[player];
-                if me.staged_hand != Some(card) {
-                    return Err(RulesError::CardNotAvailable);
-                }
-                me.staged_hand = None;
-                me.waste.push(card);
-                self.last_event = Some(GameEvent::Discarded { player, card });
-                if triggers_tonj {
-                    self.turn_player = 1 - player;
-                    self.maybe_flip_waste_into_hand(self.turn_player);
-                    self.last_event = Some(GameEvent::Tonj { player: 1 - player });
-                } else {
-                    self.end_turn();
-                }
-                Ok(())
-            }
-        };
-        if result.is_ok() {
-            self.reset_deadline();
-            if self.status == GameStatus::Finished {
-                self.turn_deadline_ms = None;
-            }
+        match mv {
+            Move::FlipWasteIntoHand => self.flip_waste(player)?,
+            Move::DrawFromHand => self.draw_from_hand(player)?,
+            Move::Play { card, target } => self.play(player, card, target)?,
+            Move::DiscardToWaste { card } => self.discard(player, card)?,
         }
-        result
+        if self.status == GameStatus::Finished {
+            self.turn_deadline_ms = None;
+        } else {
+            self.reset_deadline();
+        }
+        Ok(())
     }
 
+    fn flip_waste(&mut self, player: usize) -> Result<(), RulesError> {
+        if !self.can_flip_waste(player) {
+            return Err(RulesError::IllegalMove);
+        }
+        let me = &mut self.players[player];
+        std::mem::swap(&mut me.hand, &mut me.waste);
+        me.hand.reverse();
+        self.last_event = Some(GameEvent::FlipWasteIntoHand { player });
+        Ok(())
+    }
+
+    fn draw_from_hand(&mut self, player: usize) -> Result<(), RulesError> {
+        if !self.can_draw_from_hand(player) {
+            return Err(RulesError::IllegalMove);
+        }
+        // A foundation play was skipped: the opponent steals the turn before
+        // any card is revealed, so nothing is left stranded in staged_hand.
+        if let Some(missed_card) = self.first_foundation_playable_card(player) {
+            self.steal_turn(player, Some(missed_card));
+            return Ok(());
+        }
+        let me = &mut self.players[player];
+        me.staged_hand = me.hand.pop();
+        self.last_event = Some(GameEvent::DrawFromHand { player });
+        Ok(())
+    }
+
+    fn play(&mut self, player: usize, card: Card, target: ZoneTarget) -> Result<(), RulesError> {
+        // A card that fits a foundation but goes elsewhere is a missed play.
+        // Cards revealed by this move don't count: they weren't visible when it was made.
+        let triggers_tonj =
+            !matches!(target, ZoneTarget::Foundation { .. }) && self.fits_any_foundation(card);
+        self.play_card(player, card, target.clone())?;
+        self.last_event = Some(GameEvent::CardPlayed {
+            player,
+            card,
+            target,
+        });
+        self.check_win();
+        if self.status == GameStatus::Finished {
+            return Ok(());
+        }
+        if triggers_tonj {
+            self.steal_turn(player, Some(card));
+        } else if self.legal_moves(player).is_empty() {
+            self.end_turn();
+        }
+        Ok(())
+    }
+
+    fn discard(&mut self, player: usize, card: Card) -> Result<(), RulesError> {
+        if self.players[player].staged_hand != Some(card) {
+            return Err(RulesError::CardNotAvailable);
+        }
+        if !self.must_discard(player) {
+            return Err(RulesError::IllegalMove);
+        }
+        let me = &mut self.players[player];
+        me.staged_hand = None;
+        me.waste.push(card);
+        self.last_event = Some(GameEvent::Discarded { player, card });
+        self.end_turn();
+        Ok(())
+    }
+
+    /// Hand the turn to the opponent of `offender` as a Tonj penalty.
+    fn steal_turn(&mut self, offender: usize, missed_card: Option<Card>) {
+        let thief = 1 - offender;
+        self.turn_player = thief;
+        self.maybe_flip_waste_into_hand(thief);
+        self.last_event = Some(GameEvent::Tonj {
+            player: thief,
+            missed_card,
+        });
+    }
+
+    /// Move `card` to `target`, validating everything before any mutation.
     fn play_card(
         &mut self,
         player: usize,
         card: Card,
         target: ZoneTarget,
     ) -> Result<(), RulesError> {
-        let source = self.take_available_card(player, card)?;
+        let source = self
+            .source_of(player, card)
+            .ok_or(RulesError::CardNotAvailable)?;
+        if !self.play_is_legal(player, card, source, &target) {
+            return Err(RulesError::IllegalMove);
+        }
+        self.take_available_card(player, source);
         match target {
             ZoneTarget::Foundation { index } => {
-                if !self.can_play_to_foundation(card, index) {
-                    self.put_card_back(player, card, source);
-                    return Err(RulesError::IllegalMove);
+                let foundation = &mut self.foundations[index];
+                if foundation.suit.is_none() {
+                    foundation.suit = Some(card.suit);
                 }
-                let f = &mut self.foundations[index];
-                if f.cards.is_empty() {
-                    f.suit = Some(card.suit);
-                }
-                f.cards.push(card);
+                foundation.cards.push(card);
             }
-            ZoneTarget::House { index } => {
-                if !self.can_play_to_house(card, index) {
-                    self.put_card_back(player, card, source);
-                    return Err(RulesError::IllegalMove);
-                }
-                self.houses[index].push(card);
-            }
-            ZoneTarget::OpponentReserve { player: opp } => {
-                if !self.can_load_opponent_reserve(card, opp) {
-                    self.put_card_back(player, card, source);
-                    return Err(RulesError::IllegalMove);
-                }
-                self.players[opp].reserve.push(card);
-            }
-            ZoneTarget::OpponentWaste { player: opp } => {
-                if !self.can_load_opponent_waste(card, opp) {
-                    self.put_card_back(player, card, source);
-                    return Err(RulesError::IllegalMove);
-                }
-                self.players[opp].waste.push(card);
-            }
+            ZoneTarget::House { index } => self.houses[index].push(card),
+            ZoneTarget::OpponentReserve { player: opp } => self.players[opp].reserve.push(card),
+            ZoneTarget::OpponentWaste { player: opp } => self.players[opp].waste.push(card),
         }
-        self.reveal_next_reserve(player, source);
         Ok(())
     }
 
-    fn take_available_card(&mut self, player: usize, card: Card) -> Result<CardSource, RulesError> {
-        for (i, house) in self.houses.iter_mut().enumerate() {
-            if house.last() == Some(&card) {
-                house.pop();
-                return Ok(CardSource::House(i));
-            }
-        }
-        let me = &mut self.players[player];
-        if me.reserve.last() == Some(&card) {
-            me.reserve.pop();
-            return Ok(CardSource::Reserve);
-        }
-        if me.staged_hand == Some(card) {
-            me.staged_hand = None;
-            return Ok(CardSource::StagedHand);
-        }
-        Err(RulesError::CardNotAvailable)
-    }
-
-    fn put_card_back(&mut self, player: usize, card: Card, source: CardSource) {
+    /// Remove the card at an already-validated source.
+    fn take_available_card(&mut self, player: usize, source: CardSource) {
         match source {
-            CardSource::House(i) => self.houses[i].push(card),
-            CardSource::Reserve => self.players[player].reserve.push(card),
-            CardSource::StagedHand => self.players[player].staged_hand = Some(card),
+            CardSource::House(i) => {
+                self.houses[i].pop();
+            }
+            CardSource::Reserve => {
+                self.players[player].reserve.pop();
+            }
+            CardSource::StagedHand => self.players[player].staged_hand = None,
         }
-    }
-
-    fn reveal_next_reserve(&mut self, _player: usize, _source: CardSource) {
-        // Reserve: when we play from it, next card is already visible (we just pop)
     }
 
     fn check_win(&mut self) {
-        for (i, p) in self.players.iter().enumerate() {
-            if p.hand.is_empty()
+        let winner = self.players.iter().position(|p| {
+            p.hand.is_empty()
                 && p.reserve.is_empty()
                 && p.waste.is_empty()
                 && p.staged_hand.is_none()
-            {
-                self.status = GameStatus::Finished;
-                self.last_event = Some(GameEvent::GameEnd { winner: i });
-            }
+        });
+        if let Some(winner) = winner {
+            self.status = GameStatus::Finished;
+            self.winner = Some(winner);
+            self.turn_deadline_ms = None;
+            self.last_event = Some(GameEvent::GameEnd { winner });
         }
-    }
-
-    /// Turn ends only on DiscardToWaste or Tonj — not automatically when hand is empty.
-    /// This is a no-op; we no longer auto-end when the player has no moves.
-    fn maybe_end_turn(&mut self, _player: usize) {
-        // Intentionally no-op: turn ends only when player discards to waste or gets Tonj'd.
     }
 
     fn end_turn(&mut self) {
@@ -614,26 +667,29 @@ impl GameState {
         }
     }
 
-    /// Force end the current turn (e.g. to break infinite house-to-house loops).
+    /// Force end the current turn (timer expiry, breaking house-to-house loops)
+    /// and give the next player a fresh clock.
     pub fn force_end_turn(&mut self) {
+        if self.status != GameStatus::InProgress {
+            return;
+        }
         self.end_turn();
+        self.reset_deadline();
     }
 
     /// Fingerprint for loop detection: houses and foundations (the parts that can cycle).
     pub fn loop_fingerprint(&self) -> String {
         let mut s = String::new();
         for house in &self.houses {
-            if let Some(c) = house.last() {
-                s.push_str(&format!("{:?}", (c.suit, c.rank, c.deck_id)));
-            } else {
-                s.push('E');
+            match house.last() {
+                Some(c) => s.push_str(&format!("{:?}", (c.suit, c.rank, c.deck_id))),
+                None => s.push('E'),
             }
         }
         for f in &self.foundations {
-            if let Some(c) = f.cards.last() {
-                s.push_str(&format!("{:?}", (c.suit, c.rank)));
-            } else {
-                s.push('E');
+            match f.cards.last() {
+                Some(c) => s.push_str(&format!("{:?}", (c.suit, c.rank))),
+                None => s.push('E'),
             }
         }
         s
@@ -649,33 +705,48 @@ impl GameState {
     }
 }
 
+/// Every target a player could conceivably aim at (legality is checked separately).
+fn all_targets(player: usize) -> Vec<ZoneTarget> {
+    let mut targets = Vec::with_capacity(FOUNDATION_COUNT + HOUSE_COUNT + 2);
+    targets.extend((0..FOUNDATION_COUNT).map(|index| ZoneTarget::Foundation { index }));
+    targets.extend((0..HOUSE_COUNT).map(|index| ZoneTarget::House { index }));
+    if let Some(opp) = opponent_of(player) {
+        targets.push(ZoneTarget::OpponentReserve { player: opp });
+        targets.push(ZoneTarget::OpponentWaste { player: opp });
+    }
+    targets
+}
+
+fn new_player(id: &str, deck_id: u8, reserve: Vec<Card>, hand: Vec<Card>) -> PlayerState {
+    PlayerState {
+        id: id.to_string(),
+        deck_id,
+        reserve,
+        hand,
+        staged_hand: None,
+        waste: Vec::new(),
+    }
+}
+
 fn rank_adjacent(a: Rank, b: Rank) -> bool {
     (a as u8).abs_diff(b as u8) == 1
 }
 
 /// Deal: reserve (13), houses (4), hand (35)
-fn deal_player(
-    deck: &mut Vec<Card>,
-    reserve_size: usize,
-    deck_id: u8,
-) -> (Vec<Card>, [Card; 4], Vec<Card>) {
+fn deal_player(deck: &mut Vec<Card>, reserve_size: usize) -> (Vec<Card>, Vec<Card>, Vec<Card>) {
     let reserve: Vec<Card> = deck.drain(0..reserve_size).collect();
-    let houses_arr: Vec<Card> = deck.drain(0..4).collect();
-    let mut houses = [Card {
-        suit: Suit::Clubs,
-        rank: Rank::Ace,
-        deck_id,
-    }; 4];
-    for (i, c) in houses_arr.into_iter().enumerate() {
-        houses[i] = c;
-    }
-    let hand: Vec<Card> = deck.drain(..).collect();
+    let houses: Vec<Card> = deck.drain(0..4).collect();
+    let hand = std::mem::take(deck);
     (reserve, houses, hand)
 }
 
 fn who_starts(reserve_a: &[Card], reserve_b: &[Card]) -> usize {
-    let top_a = reserve_a.last().map(|c| c.rank.rank_for_first_player()).unwrap_or(0);
-    let top_b = reserve_b.last().map(|c| c.rank.rank_for_first_player()).unwrap_or(0);
+    let top_a = reserve_a
+        .last()
+        .map_or(0, |c| c.rank.rank_for_first_player());
+    let top_b = reserve_b
+        .last()
+        .map_or(0, |c| c.rank.rank_for_first_player());
     if top_a <= top_b {
         0
     } else {
@@ -683,53 +754,33 @@ fn who_starts(reserve_a: &[Card], reserve_b: &[Card]) -> usize {
     }
 }
 
-fn standard_deck(deck_id: u8) -> Vec<Card> {
+pub(crate) fn standard_deck(deck_id: u8) -> Vec<Card> {
     let mut cards = Vec::with_capacity(52);
     for suit in [Suit::Clubs, Suit::Diamonds, Suit::Hearts, Suit::Spades] {
         for rank in [
-            Rank::Ace, Rank::Two, Rank::Three, Rank::Four, Rank::Five, Rank::Six,
-            Rank::Seven, Rank::Eight, Rank::Nine, Rank::Ten, Rank::Jack, Rank::Queen, Rank::King,
+            Rank::Ace,
+            Rank::Two,
+            Rank::Three,
+            Rank::Four,
+            Rank::Five,
+            Rank::Six,
+            Rank::Seven,
+            Rank::Eight,
+            Rank::Nine,
+            Rank::Ten,
+            Rank::Jack,
+            Rank::Queen,
+            Rank::King,
         ] {
-            cards.push(Card { suit, rank, deck_id });
+            cards.push(Card {
+                suit,
+                rank,
+                deck_id,
+            });
         }
     }
     cards
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn foundation_builds_ascending() {
-        let mut game = GameState::new("a", "b", RulesConfig::default());
-        let ace = Card {
-            suit: Suit::Clubs,
-            rank: Rank::Ace,
-            deck_id: 0,
-        };
-        let two = Card {
-            suit: Suit::Clubs,
-            rank: Rank::Two,
-            deck_id: 0,
-        };
-        game.players[0].reserve = vec![two, ace];
-        game.apply_move(
-            0,
-            Move::Play {
-                card: ace,
-                target: ZoneTarget::Foundation { index: 0 },
-            },
-        )
-        .unwrap();
-        game.apply_move(
-            0,
-            Move::Play {
-                card: two,
-                target: ZoneTarget::Foundation { index: 0 },
-            },
-        )
-        .unwrap();
-        assert_eq!(game.foundations[0].cards.len(), 2);
-    }
-}
+mod tests;

@@ -1,173 +1,245 @@
-import { useEffect, useRef, useState } from 'react';
-import { logStateDiff } from './state-diff';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { errorMessage, getGuest } from './api';
+import { parseServerMessage } from './game-types';
+import type { ClientMessage, GameEvent, Move, ServerMessage, ViewerGameState } from './game-types';
+import { isDebugLoggingEnabled, logStateDiff } from './state-diff';
 
-export interface WsMessage {
-  kind: string;
-  payload: unknown;
+const HEARTBEAT_MS = 25_000;
+const MAX_RECONNECT_ATTEMPTS = 8;
+const RECONNECT_BASE_MS = 500;
+const RECONNECT_MAX_MS = 15_000;
+const EVENT_LOG_LIMIT = 100;
+/** Closes that mean "don't come back": normal closure and policy violation (not a player, bad match). */
+const FINAL_CLOSE_CODES = new Set([1000, 1008]);
+
+/** Called with the previous and next state before React re-renders, so animations can start from the old DOM. */
+export type OnBeforeStateUpdate = (
+  prevState: ViewerGameState | null,
+  nextState: ViewerGameState,
+  event: GameEvent | null,
+) => void;
+
+export interface MatchSocket {
+  matchState: ViewerGameState | null;
+  events: string[];
+  connected: boolean;
+  tonjTrigger: number;
+  lastError: string | null;
+  clearError: () => void;
+  sendMove: (move: Move) => void;
+  resign: () => void;
 }
 
-export type OnBeforeStateUpdate = (
-  prevState: unknown,
-  nextState: unknown,
-  guestId: string | null,
-) => void;
+function wsBaseUrl(): string {
+  const configured = import.meta.env.VITE_WS_URL;
+  if (configured) return configured.replace(/\/$/, '');
+  const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${scheme}://${window.location.host}`;
+}
+
+function debugLog(...args: unknown[]): void {
+  if (isDebugLoggingEnabled()) console.debug('[WS]', ...args);
+}
 
 export function useMatchSocket(
   matchId: string | null,
   options?: { onBeforeStateUpdate?: OnBeforeStateUpdate },
-) {
-  const [matchState, setMatchState] = useState<unknown>(null);
-  const stateVersionRef = useRef<number>(0);
-  const stateRef = useRef<unknown>(null);
-  const [guestId, setGuestId] = useState<string | null>(null);
+): MatchSocket {
+  const [matchState, setMatchState] = useState<ViewerGameState | null>(null);
   const [events, setEvents] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [tonjTrigger, setTonjTrigger] = useState(0);
+  const [lastError, setLastError] = useState<string | null>(null);
+
+  // Reset per-match state during render (not in an effect) so a new match never flashes the old board.
+  const [trackedMatchId, setTrackedMatchId] = useState(matchId);
+  if (trackedMatchId !== matchId) {
+    setTrackedMatchId(matchId);
+    setMatchState(null);
+    setLastError(null);
+    setConnected(false);
+    setEvents([]);
+  }
+
   const wsRef = useRef<WebSocket | null>(null);
-  const guestIdRef = useRef<string | null>(null);
+  const stateRef = useRef<ViewerGameState | null>(null);
+  const versionRef = useRef(0);
   const optionsRef = useRef(options);
-  const pendingUpdateRef = useRef<{ state: unknown; event?: unknown; version: number } | null>(null);
-  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const BATCH_MS = 0;
-
-  const flushPendingUpdate = () => {
-    flushTimerRef.current = null;
-    const p = pendingUpdateRef.current;
-    pendingUpdateRef.current = null;
-    if (p == null || p.state == null || !mountedRef.current) return;
-    const next = p.state;
-    const version = p.version;
-    if (version >= stateVersionRef.current) {
-      stateVersionRef.current = version;
-      logStateDiff(stateRef.current, next, version, 'match_update');
-      optionsRef.current?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
-      setMatchState(next);
-    }
-    if (p.event && typeof p.event === 'object' && 'Tonj' in (p.event as object)) {
-      setTonjTrigger((t) => t + 1);
-    }
-  };
-
-  const scheduleBatchFlush = () => {
-    if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
-    flushTimerRef.current = setTimeout(flushPendingUpdate, BATCH_MS);
-  };
-
-  const log = (msg: string) => {
-    setEvents((prev) => [...prev.slice(-98), msg]);
-  };
-
-  const send = (kind: string, payload: unknown) => {
-    const ws = wsRef.current;
-    if (ws?.readyState === WebSocket.OPEN) {
-      const msg = JSON.stringify({ kind, payload });
-      console.log('[WS SEND]', kind, payload, msg);
-      ws.send(msg);
-    } else {
-      console.warn('[WS SEND] not open, readyState=', ws?.readyState);
-    }
-  };
-
-  const mountedRef = useRef(true);
-
-  useEffect(() => {
-    stateRef.current = matchState;
-  }, [matchState]);
 
   useEffect(() => {
     optionsRef.current = options;
-  }, [options]);
+  });
 
   useEffect(() => {
+    stateRef.current = null;
+    versionRef.current = 0;
     if (!matchId) return;
 
-    let mounted = true;
-    mountedRef.current = true;
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let attempts = 0;
+    let hasGuestSession = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
-    const run = async () => {
-      try {
-        const res = await fetch('/api/guest', { credentials: 'include' });
-        const data = await res.json();
-        if (mounted) {
-          guestIdRef.current = data.guest_id || '';
-          setGuestId(data.guest_id || null);
-        }
-      } catch {
-        if (mounted) log('[bootstrap] guest error');
+    const appendLog = (line: string) => {
+      setEvents((prev) => [...prev.slice(-(EVENT_LOG_LIMIT - 1)), line]);
+    };
+
+    const stopHeartbeat = () => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
       }
+    };
 
-      const base = import.meta.env.VITE_WS_URL;
-      const wsBase = base
-        ? base.replace(/\/$/, '')
-        : `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}`;
-      const qs = guestIdRef.current ? `?guest_id=${guestIdRef.current}` : '';
-      const wsUrl = `${wsBase}/ws/matches/${matchId}${qs}`;
-      const ws = new WebSocket(wsUrl);
+    const applyState = (
+      next: ViewerGameState,
+      event: GameEvent | null,
+      version: number,
+      kind: 'match_state' | 'match_update',
+    ) => {
+      logStateDiff(stateRef.current, next, version, kind);
+      optionsRef.current?.onBeforeStateUpdate?.(stateRef.current, next, event);
+      stateRef.current = next;
+      setMatchState(next);
+      if (event && 'Tonj' in event) {
+        setTonjTrigger((t) => t + 1);
+      }
+    };
+
+    const handleMessage = (msg: ServerMessage) => {
+      switch (msg.kind) {
+        case 'match_state':
+          // A full snapshot restarts version tracking (e.g. after a reconnect).
+          versionRef.current = 0;
+          applyState(msg.payload, null, 0, 'match_state');
+          return;
+        case 'match_update': {
+          const { state, version } = msg.payload;
+          if (version < versionRef.current) {
+            logStateDiff(stateRef.current, state, version, 'skip');
+            return;
+          }
+          versionRef.current = version;
+          applyState(state, state.last_event, version, 'match_update');
+          return;
+        }
+        case 'error':
+          setLastError(msg.payload.reason);
+          appendLog(`[error] ${msg.payload.reason}`);
+          return;
+        case 'pong':
+          return;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (attempts >= MAX_RECONNECT_ATTEMPTS) {
+        setLastError('Connection lost. Refresh the page to try again.');
+        return;
+      }
+      const delay = Math.min(RECONNECT_BASE_MS * 2 ** attempts, RECONNECT_MAX_MS);
+      attempts += 1;
+      appendLog(`[ws] reconnecting in ${delay}ms (attempt ${attempts}/${MAX_RECONNECT_ATTEMPTS})`);
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        void connect();
+      }, delay);
+    };
+
+    const handleFrame = (evt: MessageEvent) => {
+      if (disposed) return;
+      if (typeof evt.data !== 'string') {
+        appendLog('[ws] ignored binary frame');
+        return;
+      }
+      let raw: unknown;
+      try {
+        raw = JSON.parse(evt.data);
+      } catch {
+        appendLog('[ws] ignored unparseable frame');
+        return;
+      }
+      const msg = parseServerMessage(raw);
+      if (!msg) {
+        appendLog('[ws] ignored unknown message');
+        return;
+      }
+      debugLog('recv', msg.kind, msg.payload);
+      if (msg.kind !== 'pong') appendLog(`[ws] recv ${msg.kind}`);
+      handleMessage(msg);
+    };
+
+    const connect = async () => {
+      // Make sure the session/guest cookie exists before the upgrade request carries it.
+      try {
+        if (!hasGuestSession) await getGuest();
+        hasGuestSession = true;
+      } catch (err) {
+        if (!disposed) appendLog(`[bootstrap] guest session failed: ${errorMessage(err, String(err))}`);
+      }
+      // StrictMode (and fast navigation) may have unmounted us while the request was in flight.
+      if (disposed) return;
+
+      const ws = new WebSocket(`${wsBaseUrl()}/ws/matches/${encodeURIComponent(matchId)}`);
+      socket = ws;
       wsRef.current = ws;
 
-      ws.onopen = () => mounted && (setConnected(true), log('[ws] connected'));
-      ws.onerror = () => mounted && log('[ws] error');
-      ws.onclose = (ev) => mounted && log(`[ws] closed code=${ev.code}`);
-
-      ws.onmessage = (evt) => {
-        if (!mounted) return;
-        try {
-          const msg: WsMessage = JSON.parse(evt.data);
-          log(`[ws] recv kind=${msg.kind}`);
-          console.log('[WS RECV]', msg.kind, msg.payload);
-          if (msg.kind === 'match_state') {
-            pendingUpdateRef.current = null;
-            if (flushTimerRef.current) {
-              clearTimeout(flushTimerRef.current);
-              flushTimerRef.current = null;
-            }
-            const next = msg.payload;
-            logStateDiff(stateRef.current, next, 0, 'match_state');
-            optionsRef.current?.onBeforeStateUpdate?.(stateRef.current, next, guestIdRef.current);
-            setMatchState(next);
-            stateVersionRef.current = 0; // reset so next match_update (version >= 1) will apply
+      ws.onopen = () => {
+        if (disposed) return;
+        attempts = 0;
+        setConnected(true);
+        appendLog('[ws] connected');
+        stopHeartbeat();
+        heartbeatTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ kind: 'ping', payload: {} } satisfies ClientMessage));
           }
-          if (msg.kind === 'match_update' && msg.payload && typeof msg.payload === 'object') {
-            const p = msg.payload as { state?: unknown; event?: unknown; version?: number };
-            const next = p.state;
-            const version = typeof p.version === 'number' ? p.version : 0;
-            if (next != null && version >= stateVersionRef.current) {
-              pendingUpdateRef.current = { state: next, event: p.event, version };
-              scheduleBatchFlush();
-            } else if (next != null && version < stateVersionRef.current) {
-              logStateDiff(stateRef.current, next, version, 'skip');
-            }
-          }
-          if (msg.kind === 'match_event' && msg.payload && typeof msg.payload === 'object' && 'Tonj' in msg.payload) {
-            setTonjTrigger((t) => t + 1);
-          }
-          if (msg.kind === 'error') {
-            console.error('[WS ERROR]', msg.payload);
-            log(`[error] ${JSON.stringify(msg.payload)}`);
-          }
-        } catch {
-          console.error('[WS RECV] parse error', evt.data);
-          log('[parse] error');
-        }
+        }, HEARTBEAT_MS);
       };
+      ws.onerror = () => {
+        if (!disposed) appendLog('[ws] error');
+      };
+      ws.onclose = (ev) => {
+        stopHeartbeat();
+        if (wsRef.current === ws) wsRef.current = null;
+        if (disposed) return;
+        setConnected(false);
+        appendLog(`[ws] closed code=${ev.code}${ev.reason ? ` reason=${ev.reason}` : ''}`);
+        if (FINAL_CLOSE_CODES.has(ev.code)) {
+          if (ev.code === 1008) setLastError(ev.reason || 'The server refused this match connection.');
+          return;
+        }
+        scheduleReconnect();
+      };
+      ws.onmessage = handleFrame;
     };
 
-    run();
+    void connect();
+
     return () => {
-      mounted = false;
-      mountedRef.current = false;
-      if (flushTimerRef.current) {
-        clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
-      pendingUpdateRef.current = null;
-      wsRef.current?.close();
-      wsRef.current = null;
+      disposed = true;
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      stopHeartbeat();
+      socket?.close();
+      if (wsRef.current === socket) wsRef.current = null;
     };
-    // options/scheduleBatchFlush are stable via refs; reconnect only when matchId changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [matchId]);
 
-  return { matchState, guestId, events, connected, tonjTrigger, send, log };
+  const send = useCallback((message: ClientMessage) => {
+    const ws = wsRef.current;
+    if (ws?.readyState !== WebSocket.OPEN) {
+      setLastError('Not connected: your action was not sent. Reconnecting…');
+      return;
+    }
+    debugLog('send', message.kind, message.payload);
+    ws.send(JSON.stringify(message));
+  }, []);
+
+  const sendMove = useCallback((move: Move) => send({ kind: 'play_move', payload: move }), [send]);
+  const resign = useCallback(() => send({ kind: 'resign', payload: {} }), [send]);
+  const clearError = useCallback(() => setLastError(null), []);
+
+  return { matchState, events, connected, tonjTrigger, lastError, clearError, sendMove, resign };
 }

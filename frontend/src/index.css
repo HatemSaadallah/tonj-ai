@@ -62,11 +62,36 @@ a { color: inherit; text-decoration: none; }
 .rounded-xl { border-radius: 1rem; }
 .text-center { text-align: center; }
 .w-full { width: 100%; }
+.block { display: block; }
+.border { border-width: 1px; border-style: solid; }
+.bg-rose-600\/20 { background: rgba(225, 29, 72, 0.2); }
+.border-rose-500 { border-color: #f43f5e; }
+.text-rose-200 { color: #fecdd3; }
+.text-sky-400 { color: #38bdf8; }
+.hover\:underline:hover { text-decoration: underline; }
+.disabled\:opacity-50:disabled { opacity: 0.5; cursor: not-allowed; }
+.cursor-pointer { cursor: pointer; }
+.max-w-md { max-width: 28rem; }
+.max-h-32 { max-height: 8rem; }
+.overflow-auto { overflow: auto; }
+.justify-center { justify-content: center; }
+.gap-3 { gap: 0.75rem; }
+.w-5 { width: 1.25rem; }
+.h-5 { height: 1.25rem; }
+.p-8 { padding: 2rem; }
+.px-3 { padding-left: 0.75rem; padding-right: 0.75rem; }
+.px-4 { padding-left: 1rem; padding-right: 1rem; }
+.py-1 { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+.py-2 { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+.mb-2 { margin-bottom: 0.5rem; }
+.mb-4 { margin-bottom: 1rem; }
 .grid { display: grid; }
 @media (min-width: 768px) { .md\:grid-cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 button { border: none; cursor: pointer; transition: transform 120ms ease, filter 120ms ease; }
 button:hover { transform: translateY(-1px); filter: brightness(1.05); }
+button:disabled, button:disabled:hover { transform: none; filter: none; opacity: 0.5; cursor: not-allowed; }
+:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
 select, input { color: #f8fafc; background: #0f172a; }
 .stack { position: relative; height: 110px; }
 .stack-card { position: absolute; width: 68px; height: 96px; border-radius: 10px; background: linear-gradient(145deg, #1f2937, #0b1220); border: 1px solid rgba(148,163,184,0.15); }
@@ -370,9 +395,13 @@ select, input { color: #f8fafc; background: #0f172a; }
   z-index: var(--card-index);
 }
 
-/* Fan out: triggered by long-press (3s), dismissed on mouse leave */
+/* Fan out: toggled by long-press (450ms, mouse or touch) or double-click, dismissed on mouse leave */
 .house-stack.house-stack-fanned .house-card-wrapper {
   transform: translateX(calc(var(--card-index) * 28px));
+}
+/* Right-column houses fan inward (toward the foundations) so they never run off-screen */
+.house-stack.house-stack-fanned.house-stack-fanned-left .house-card-wrapper {
+  transform: translateX(calc(var(--card-index) * -28px));
 }
 .house-stack.house-stack-fanned .house-cards {
   z-index: 30;
@@ -456,4 +485,86 @@ select, input { color: #f8fafc; background: #0f172a; }
 }
 .game-end-modal.game-end-lose {
   border-color: rgba(148, 163, 184, 0.4);
+}
+
+/* Turn indicator next to the action buttons */
+.game-turn-hint { font-size: 0.8rem; color: rgba(255,255,255,0.7); margin-left: auto; }
+
+/* Error toast (server errors, connection problems) */
+.error-toast {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  animation: notif-slide-in 0.3s ease-out;
+}
+.error-toast-close {
+  background: transparent;
+  color: inherit;
+  font-size: 1.25rem;
+  line-height: 1;
+  padding: 0 0.25rem;
+}
+
+/* Waiting for opponent */
+.waiting-panel { max-width: 32rem; margin-left: auto; margin-right: auto; }
+.invite-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 2rem;
+  font-weight: 700;
+  letter-spacing: 0.25em;
+  padding: 0.5rem 1rem;
+  border-radius: 0.75rem;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px dashed rgba(56, 189, 248, 0.6);
+  display: inline-block;
+  user-select: all;
+}
+.waiting-spinner {
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  margin-right: auto;
+  border-radius: 50%;
+  border: 3px solid rgba(56, 189, 248, 0.2);
+  border-top-color: #38bdf8;
+  animation: spin 1s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Login tabs */
+.auth-tabs {
+  display: flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  border-radius: 0.5rem;
+  background: rgba(15, 23, 42, 0.8);
+}
+.auth-tab {
+  flex: 1;
+  padding: 0.5rem;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: #94a3b8;
+  font-weight: 600;
+  font-size: 0.875rem;
+}
+.auth-tab-active { background: #0284c7; color: white; }
+.auth-divider { display: flex; align-items: center; gap: 0.75rem; }
+.auth-divider::before, .auth-divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid rgba(51, 65, 85, 0.8);
+}
+
+/* Respect users who ask the OS for less motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  button:hover, .game-btn:hover, .login-google-btn:hover { transform: none; }
+  .game-pile-drop-valid { animation: none; }
 }

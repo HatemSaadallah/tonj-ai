@@ -1,140 +1,124 @@
-import { useState, type DragEvent } from 'react';
-import type { Card as CardType, GameState } from '../../game-types';
+import type { MouseEvent } from 'react';
+import type { Card as CardType } from '../../game-types';
+import { cardEquals } from '../../legal-moves';
 import type { LegalMove } from '../../legal-moves';
-import { moveDiscardToWaste, movePlay } from '../../moves';
 import { playCardFlip } from '../../sounds';
-import type { DropZone } from './types';
-import { cardEq, legalMovesForCard, matchZone, toZoneTarget } from './moveHelpers';
+import { Card } from '../Card';
+import type { AnimateAndMove, DropZone, DropZoneProps } from './types';
+import type { DragHandlers } from './useDragAndDrop';
+import {
+  domZoneFor,
+  dropZonesForCard,
+  findMoveForZone,
+  isActivationKey,
+  movesForCard,
+  toServerMove,
+  zoneLabel,
+} from './moveHelpers';
+
+interface CardInteractionParams {
+  myIndex: number;
+  isMyTurn: boolean;
+  legalMoves: LegalMove[];
+  canIDiscard: boolean;
+  stagedCard: CardType | null;
+  selectedCard: CardType | null;
+  setSelectedCard: (card: CardType | null) => void;
+  drag: DragHandlers;
+  animateAndMove: AnimateAndMove;
+  isTonjCard: (card: CardType) => boolean;
+}
+
+const NO_ZONES: ReadonlySet<DropZone> = new Set();
 
 /**
- * Click-based card selection and zone targeting logic.
- * @param isTonjCard - Optional predicate for Tonj highlight (card that should have gone to foundation)
+ * Click/keyboard card selection, zone targeting and drop-target highlighting.
+ * Works together with useDragAndDrop: whichever card is selected or being dragged
+ * lights up the zones it can legally go to.
  */
-export function useCardInteraction(
-  state: GameState,
-  legalMoves: LegalMove[],
-  animateAndMove: (card: CardType, toZone: string, movePayload: unknown) => void,
-  isTonjCard?: (card: CardType) => boolean,
-) {
-  const [selectedCard, setSelectedCard] = useState<CardType | null>(null);
+export function useCardInteraction({
+  myIndex,
+  isMyTurn,
+  legalMoves,
+  canIDiscard,
+  stagedCard,
+  selectedCard,
+  setSelectedCard,
+  drag,
+  animateAndMove,
+  isTonjCard,
+}: CardInteractionParams) {
+  const isCardInteractive = (card: CardType): boolean => {
+    if (!isMyTurn) return false;
+    const hasPlay = movesForCard(card, legalMoves).some((m) => m.type === 'play');
+    const isDiscardable = canIDiscard && stagedCard !== null && cardEquals(stagedCard, card);
+    return hasPlay || isDiscardable;
+  };
 
-  const handleCardClick = (card: CardType) => {
-    const plays = legalMovesForCard(card, legalMoves);
-    console.log('[CardClick]', card, 'plays:', plays);
+  // A selection that is no longer actionable (turn ended, card moved) is simply ignored.
+  const activeSelection = selectedCard && isCardInteractive(selectedCard) ? selectedCard : null;
+  const activeCard = drag.draggingCard ?? activeSelection;
+  const validZones = activeCard ? dropZonesForCard(activeCard, legalMoves) : NO_ZONES;
+
+  const handleCardClick = (card: CardType, zone: DropZone | null) => {
+    const isSelected = activeSelection !== null && cardEquals(activeSelection, card);
+    // Clicking a card that sits on a valid target: the enclosing zone's handler plays the selection.
+    if (activeSelection && !isSelected && zone && validZones.has(zone)) return;
+    if (!isCardInteractive(card)) return;
     playCardFlip();
-    if (selectedCard && cardEq(selectedCard, card)) {
-      setSelectedCard(null);
-    } else {
-      setSelectedCard(card);
-    }
+    setSelectedCard(isSelected ? null : card);
   };
 
   const handleZoneClick = (zone: DropZone) => {
-    if (!selectedCard) return;
-
-    if (zone === 'waste') {
-      const ap = state.turn_player;
-      const staged = state.players[ap]?.staged_hand;
-      if (staged && cardEq(staged, selectedCard)) {
-        animateAndMove(selectedCard, `waste-${ap}`, moveDiscardToWaste(selectedCard));
-        setSelectedCard(null);
-      }
-      return;
-    }
-
-    const movesForCard = legalMovesForCard(selectedCard, legalMoves);
-    const match = movesForCard.find((m) => matchZone(m, zone));
-    if (match?.target) {
-      const target = toZoneTarget(match.target);
-      animateAndMove(selectedCard, zone, movePlay(selectedCard, target));
-      setSelectedCard(null);
-    }
+    if (!activeSelection) return;
+    const move = findMoveForZone(activeSelection, zone, legalMoves);
+    if (!move) return;
+    animateAndMove(activeSelection, domZoneFor(zone, myIndex), toServerMove(move));
+    setSelectedCard(null);
   };
 
-  const isCardDraggable = (card: CardType): boolean => {
-    return legalMovesForCard(card, legalMoves).length > 0;
-  };
+  const zoneClass = (zone: DropZone): string => (validZones.has(zone) ? 'game-pile-drop-valid' : '');
 
-  // No zone highlighting
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const zoneClass = (_zone: DropZone): string => '';
-
-  /** Drag event props for a drop zone */
-  const dropProps = (
-    zone: DropZone,
-    handleDragOver: (zone: DropZone, e: DragEvent<HTMLDivElement>) => void,
-    handleDrop: (zone: DropZone, e: DragEvent<HTMLDivElement>) => void,
-  ) => ({
-    'data-zone': zone,
-    onDragOver: (e: DragEvent<HTMLDivElement>) => handleDragOver(zone, e),
-    onDrop: (e: DragEvent<HTMLDivElement>) => handleDrop(zone, e),
-    onClick: () => handleZoneClick(zone),
-  });
-
-  /** Waste pile: own waste = discard, opponent waste = Play to OpponentWaste */
-  const wasteDropProps = (
-    playerIdx: number,
-    handleDragOver: (zone: DropZone, e: DragEvent<HTMLDivElement>) => void,
-    handleDrop: (zone: DropZone, e: DragEvent<HTMLDivElement>) => void,
-  ) => {
-    const isMyWaste = state.turn_player === playerIdx;
-    const zone: DropZone = isMyWaste ? 'waste' : (`opponentWaste:${playerIdx}` as DropZone);
+  const dropProps = (zone: DropZone): DropZoneProps => {
+    // Only valid targets become buttons in the tab order, so keyboard users jump between real options.
+    const targetProps = validZones.has(zone)
+      ? { role: 'button' as const, tabIndex: 0, 'aria-label': `Move here: ${zoneLabel(zone, myIndex)}` }
+      : {};
     return {
-      'data-zone': `waste-${playerIdx}`,
-      onDragOver: (e: DragEvent<HTMLDivElement>) => handleDragOver(zone, e),
-      onDrop: (e: DragEvent<HTMLDivElement>) => handleDrop(zone, e),
+      'data-zone': domZoneFor(zone, myIndex),
+      ...targetProps,
+      onDragOver: (e) => drag.handleDragOver(zone, e),
+      onDrop: (e) => drag.handleDrop(zone, e),
       onClick: () => handleZoneClick(zone),
+      onKeyDown: (e) => {
+        if (!isActivationKey(e)) return;
+        e.preventDefault();
+        handleZoneClick(zone);
+      },
     };
   };
 
-  /** Render helper for a draggable card */
-  const renderDraggableCard = (
-    card: CardType,
-    CardComp: React.ComponentType<{
-      card: CardType;
-      compact?: boolean;
-      draggable?: boolean;
-      selected?: boolean;
-      highlightError?: boolean;
-      hidden?: boolean;
-      onClick?: () => void;
-      onDragStart?: (e: DragEvent<HTMLDivElement>) => void;
-    }>,
-    handleDragStart: (card: CardType, e: DragEvent<HTMLDivElement>) => void,
-    compact = true,
-    hidden?: boolean,
-  ) => {
-    const draggable = isCardDraggable(card);
+  const renderInteractiveCard = (card: CardType, zone: DropZone | null, hidden: boolean) => {
+    const interactive = isCardInteractive(card);
     return (
-      <CardComp
+      <Card
         card={card}
-        compact={compact}
-        draggable={draggable}
-        selected={selectedCard ? cardEq(selectedCard, card) : false}
-        highlightError={isTonjCard?.(card)}
+        compact
+        draggable={interactive}
+        selected={activeSelection !== null && cardEquals(activeSelection, card)}
+        highlightError={isTonjCard(card)}
         hidden={hidden}
-        onClick={() => handleCardClick(card)}
-        onDragStart={(e) => handleDragStart(card, e)}
+        onClick={interactive ? () => handleCardClick(card, zone) : undefined}
+        onDragStart={interactive ? (e) => drag.handleDragStart(card, e) : undefined}
       />
     );
   };
 
-  const handleBoardClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleBoardClick = (e: MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
     if (target.closest('.game-card') || target.closest('.game-btn') || target.closest('.game-pile')) return;
     setSelectedCard(null);
   };
 
-  return {
-    selectedCard,
-    setSelectedCard,
-    handleCardClick,
-    handleZoneClick,
-    handleBoardClick,
-    isCardDraggable,
-    zoneClass,
-    dropProps,
-    wasteDropProps,
-    renderDraggableCard,
-  };
+  return { handleBoardClick, zoneClass, dropProps, renderInteractiveCard };
 }

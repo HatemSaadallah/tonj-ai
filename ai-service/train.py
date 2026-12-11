@@ -1,130 +1,202 @@
 #!/usr/bin/env python3
 """
-Train the Tonj policy network via behavioral cloning.
-Reads NDJSON from generate_data.py output.
+Behavioural cloning for the Tonj actor-critic from generate_data.py shards.
+
+The policy head learns the expert's move (cross-entropy over that position's legal
+moves); the value head learns the game outcome. Data is split 90/10 by game.
+
+    uv run python train.py --data data/training -o models/tonj_policy.pt --epochs 10
 """
+
 from __future__ import annotations
 
 import argparse
-import json
+import logging
+import random
 import sys
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
-from torch.utils.data import Dataset, DataLoader
 
-# Add parent for imports
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from encoding import encode_state, legal_mask
-from model import TonjPolicy
+from dataset import SampleArrays, load_dataset, pad_moves
+from model import TonjActorCritic, save_checkpoint
 
-
-def state_dim() -> int:
-    from game_engine import new_game
-    s = new_game()
-    return len(encode_state(s))
+log = logging.getLogger("train")
+# Imitate moves from lost games less strongly than moves from won games.
+LOSS_WEIGHT_FOR_LOST_GAMES = 0.5
 
 
-ACTION_DIM = 256
+@dataclass
+class EpochStats:
+    policy_loss: float = 0.0
+    value_loss: float = 0.0
+    correct: int = 0
+    samples: int = 0
+
+    @property
+    def accuracy(self) -> float:
+        return self.correct / max(self.samples, 1)
+
+    def mean(self, total: float) -> float:
+        return total / max(self.samples, 1)
 
 
-class TonjDataset(Dataset):
-    def __init__(self, path: str, max_samples=None, verbose=True):
-        self.samples = []
-        print("Loading dataset...", file=sys.stderr, flush=True)
-        with open(path) as f:
-            for i, line in enumerate(f):
-                if max_samples and len(self.samples) >= max_samples:
-                    break
-                if verbose and len(self.samples) > 0 and len(self.samples) % 500_000 == 0:
-                    print(f"  Loaded {len(self.samples):,} samples...", file=sys.stderr, flush=True)
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
-                    continue  # skip corrupted/invalid lines
-                mask = obj["legal_mask"]
-                if len(mask) < ACTION_DIM:
-                    mask = mask + [0.0] * (ACTION_DIM - len(mask))
-                else:
-                    mask = mask[:ACTION_DIM]
-                expert_idx = min(obj["expert_idx"], ACTION_DIM - 1)
-                outcome = obj.get("outcome", 0)  # +1 win, -1 loss, 0 draw (from that player's view)
-                weight = 2.0 if outcome > 0 else (0.3 if outcome < 0 else 1.0)  # prefer winning moves
-                self.samples.append({
-                    "state": torch.tensor(obj["state"], dtype=torch.float32),
-                    "legal_mask": torch.tensor(mask, dtype=torch.float32),
-                    "expert_idx": expert_idx,
-                    "weight": weight,
-                })
-        print(f"Loaded {len(self.samples):,} samples total.", file=sys.stderr, flush=True)
-
-    def __len__(self):
-        return len(self.samples)
-
-    def __getitem__(self, idx):
-        s = self.samples[idx]
-        return s["state"], s["legal_mask"], s["expert_idx"], s["weight"]
+def set_seed(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
 
 
-def train():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--data", "-d", type=str, default="data/training.ndjson")
-    ap.add_argument("--output", "-o", type=str, default="models/tonj_policy.pt")
-    ap.add_argument("--epochs", type=int, default=10)
-    ap.add_argument("--batch-size", type=int, default=64)
-    ap.add_argument("--lr", type=float, default=1e-3)
-    ap.add_argument("--max-samples", type=int, default=None)
-    ap.add_argument("--action-dim", type=int, default=ACTION_DIM)
-    args = ap.parse_args()
+def split_by_game(
+    data: SampleArrays, val_fraction: float, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Train/validation position indices with whole games on one side, so positions don't leak."""
+    games = np.unique(data.game_id)
+    rng.shuffle(games)
+    val_count = max(1, round(len(games) * val_fraction)) if len(games) > 1 else 0
+    val_games = set(games[:val_count].tolist())
+    is_val = np.array([g in val_games for g in data.game_id.tolist()], dtype=bool)
+    return np.flatnonzero(~is_val), np.flatnonzero(is_val)
 
-    data_path = Path(args.data)
-    if not data_path.exists():
-        print(f"Data file not found: {data_path}", file=sys.stderr)
-        print("Run: python generate_data.py -n 5000 -o data/training.ndjson", file=sys.stderr)
-        sys.exit(1)
 
-    ds = TonjDataset(str(data_path), max_samples=args.max_samples)
-    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, num_workers=0)
+def iterate_batches(
+    indices: np.ndarray, batch_size: int, rng: np.random.Generator | None
+) -> Iterator[np.ndarray]:
+    order = indices.copy()
+    if rng is not None:
+        rng.shuffle(order)
+    for start in range(0, len(order), batch_size):
+        yield order[start : start + batch_size]
 
-    dim = state_dim()
-    action_dim = getattr(args, "action_dim", ACTION_DIM)
-    model = TonjPolicy(state_dim=dim, action_dim=action_dim)
-    opt = torch.optim.Adam(model.parameters(), lr=args.lr)
 
-    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+def batch_tensors(data: SampleArrays, idx: np.ndarray, device: torch.device) -> dict[str, torch.Tensor]:
+    moves, mask = pad_moves(data.move_vecs, data.move_offsets, idx)
+    return {
+        "states": torch.from_numpy(data.states[idx].astype(np.float32)).to(device),
+        "moves": torch.from_numpy(moves).to(device),
+        "mask": torch.from_numpy(mask).to(device),
+        "expert": torch.from_numpy(data.expert_idx[idx].astype(np.int64)).to(device),
+        "outcome": torch.from_numpy(data.outcome[idx].astype(np.float32)).to(device),
+    }
 
-    n_batches_per_epoch = len(ds) // args.batch_size
-    print(f"Training: {n_batches_per_epoch:,} batches/epoch.", file=sys.stderr, flush=True)
 
-    for epoch in range(args.epochs):
-        model.train()
-        total_loss = 0.0
-        n_batches = 0
-        for batch in loader:
-            states, masks, expert_idxs, weights = batch
-            opt.zero_grad()
-            logits = model(states)
-            logits = logits.masked_fill(masks < 0.5, -1e9)
-            # Outcome-weighted loss: learn more from winning moves, less from losing
-            loss_per_sample = F.cross_entropy(logits, expert_idxs.long(), reduction="none")
-            loss = (loss_per_sample * weights).mean()
+def run_epoch(
+    model: TonjActorCritic,
+    data: SampleArrays,
+    batches: Iterator[np.ndarray],
+    device: torch.device,
+    value_coef: float,
+    optimizer: torch.optim.Optimizer | None,
+) -> EpochStats:
+    """One pass over `batches`; trains when an optimizer is given, otherwise evaluates."""
+    stats = EpochStats()
+    model.train(optimizer is not None)
+    for idx in batches:
+        batch = batch_tensors(data, idx, device)
+        with torch.set_grad_enabled(optimizer is not None):
+            logits, values = model(batch["states"], batch["moves"], batch["mask"])
+            per_sample = F.cross_entropy(logits, batch["expert"], reduction="none")
+            weights = torch.where(batch["outcome"] < 0, LOSS_WEIGHT_FOR_LOST_GAMES, 1.0)
+            policy_loss = (per_sample * weights).mean()
+            value_loss = F.mse_loss(values, batch["outcome"])
+            loss = policy_loss + value_coef * value_loss
+        if optimizer is not None:
+            optimizer.zero_grad()
             loss.backward()
-            opt.step()
-            total_loss += loss.item()
-            n_batches += 1
-            if n_batches % 10_000 == 0:
-                print(f"  Epoch {epoch+1} batch {n_batches:,}/{n_batches_per_epoch:,}", file=sys.stderr, flush=True)
-        avg = total_loss / n_batches
-        print(f"Epoch {epoch+1}/{args.epochs} loss={avg:.4f}")
+            optimizer.step()
+        count = len(idx)
+        stats.samples += count
+        stats.policy_loss += policy_loss.item() * count
+        stats.value_loss += value_loss.item() * count
+        stats.correct += int((logits.argmax(dim=1) == batch["expert"]).sum().item())
+    return stats
 
-    torch.save(model.state_dict(), args.output)
-    print(f"Saved to {args.output}")
+
+def parse_args() -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--data", "-d", default="data/training", help="directory of generate_data.py shards")
+    ap.add_argument("--output", "-o", default="models/tonj_policy.pt")
+    ap.add_argument("--epochs", type=int, default=10)
+    ap.add_argument("--batch-size", type=int, default=256)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--hidden-dim", type=int, default=256)
+    ap.add_argument("--value-coef", type=float, default=0.5)
+    ap.add_argument("--val-fraction", type=float, default=0.1)
+    ap.add_argument("--max-samples", type=int, default=None)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    return ap.parse_args()
+
+
+def log_epoch(epoch: int, epochs: int, fit: EpochStats, val: EpochStats) -> None:
+    log.info(
+        "epoch %d/%d train: policy %.4f value %.4f acc %.3f | val: policy %.4f value %.4f acc %.3f",
+        epoch,
+        epochs,
+        fit.mean(fit.policy_loss),
+        fit.mean(fit.value_loss),
+        fit.accuracy,
+        val.mean(val.policy_loss),
+        val.mean(val.value_loss),
+        val.accuracy,
+    )
+
+
+def checkpoint_metadata(args: argparse.Namespace, epoch: int, val: EpochStats, positions: int) -> dict:
+    return {
+        "trainer": "behavior_cloning",
+        "epoch": epoch,
+        "val_accuracy": val.accuracy,
+        "val_policy_loss": val.mean(val.policy_loss),
+        "seed": args.seed,
+        "positions": positions,
+        "created_unix": int(time.time()),
+    }
+
+
+def train(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data)
+    if not data_dir.is_dir():
+        log.error("data directory %s not found; run generate_data.py first", data_dir)
+        return 1
+    set_seed(args.seed)
+    rng = np.random.default_rng(args.seed)
+    data = load_dataset(data_dir, args.max_samples)
+    if len(data) == 0:
+        log.error("no positions in %s", data_dir)
+        return 1
+    train_idx, val_idx = split_by_game(data, args.val_fraction, rng)
+    log.info("%d positions: %d train / %d validation", len(data), len(train_idx), len(val_idx))
+    device = torch.device(args.device)
+    model = TonjActorCritic(hidden_dim=args.hidden_dim).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
+    if len(val_idx) == 0:
+        log.warning("no validation games (need at least 2 games); selecting checkpoints by train accuracy")
+    best_accuracy = -1.0
+    for epoch in range(1, args.epochs + 1):
+        batches = iterate_batches(train_idx, args.batch_size, rng)
+        fit = run_epoch(model, data, batches, device, args.value_coef, optimizer)
+        val = run_epoch(
+            model, data, iterate_batches(val_idx, args.batch_size, None), device, args.value_coef, None
+        )
+        log_epoch(epoch, args.epochs, fit, val)
+        accuracy = val.accuracy if val.samples else fit.accuracy
+        if accuracy > best_accuracy:
+            best_accuracy = accuracy
+            save_checkpoint(model, Path(args.output), checkpoint_metadata(args, epoch, val, len(data)))
+            log.info("saved checkpoint to %s (selection acc %.3f)", args.output, accuracy)
+    return 0
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    return train(parse_args())
 
 
 if __name__ == "__main__":
-    train()
+    sys.exit(main())

@@ -1,73 +1,42 @@
-# React + TypeScript + Vite
+# Tonj frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React 19 + TypeScript SPA built with Vite. It talks to the Rust backend over `/api/*` (JSON)
+and `/ws/matches/:id` (WebSocket). In production the backend serves the built `dist/`.
 
-Currently, two official plugins are available:
+## Scripts
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm ci            # install exact versions from package-lock.json
+npm run dev       # dev server on :5173 with HMR
+npm run lint      # ESLint
+npm run build     # type-check (tsc -b) and build to dist/
+npm run preview   # serve dist/ locally
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Dev server and backend
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+`vite.config.ts` proxies `/api`, `/ws` and `/healthz` to the backend so cookies stay
+same-origin:
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+| Variable | Default | Used by |
+|---|---|---|
+| `VITE_API_TARGET` | `http://localhost:3000` | proxy target for `/api`, `/healthz` |
+| `VITE_WS_TARGET` | `ws://localhost:3000` | proxy target for `/ws` |
+
+Run the backend with `cargo run` from the repo root, then `npm run dev` here and open
+http://localhost:5173. With Docker (`docker compose up` at the root) the dev server is on
+http://localhost:3001 and proxies to the `backend-dev` container.
+
+## Layout
+
+| Path | What it holds |
+|---|---|
+| `src/pages/` | `Login`, `Dashboard` (create or join a match), `Match` (the game screen) |
+| `src/components/game-board/` | Board, player areas, centre piles, drag-and-drop, card animations, turn timer |
+| `src/useMatchSocket.ts` | WebSocket client: sends `play_move` / `resign` / `ping`, applies `match_state` / `match_update` |
+| `src/api.ts` | REST calls (auth, guest, matches) |
+| `src/game-types.ts`, `src/moves.ts`, `src/legal-moves.ts` | Game state and move types, client-side legal-move hints |
+| `src/state-diff.ts`, `src/sounds.ts` | Animating state changes, sound effects |
+
+The server is authoritative: client-side legal-move checks only drive the UI, and every move
+is validated by the backend.

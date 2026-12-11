@@ -1,71 +1,154 @@
 #!/usr/bin/env python3
 """
-Generate training data by running games with the heuristic expert.
-Output: NDJSON with (state_encoding, legal_mask, expert_idx, outcome) per step.
+Generate imitation-learning data from heuristic self-play.
+
+Writes compressed shards of (state_vec, move_vecs, expert_idx, outcome) to a directory
+(see dataset.py). Positions with a single legal move are skipped unless --keep-forced.
+
+    uv run python generate_data.py -n 5000 -o data/training
 """
+
 from __future__ import annotations
 
 import argparse
-import json
+import logging
 import os
+import random
 import sys
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from dataclasses import dataclass
 from pathlib import Path
 
-from encoding import encode_state, legal_mask  # legal_mask uses max_actions=256
-from game_engine import run_game
+from dataset import GameSamples, SampleArrays, ShardWriter, game_to_arrays
+from encoding import encode_moves, encode_state
+from game_engine import DEFAULT_MAX_MOVES, run_game
+from moves import GameState, Move
+
+log = logging.getLogger("generate_data")
+# Bound on in-flight futures per worker, so finished games are written, not hoarded.
+IN_FLIGHT_PER_WORKER = 4
+WORKER_ERRORS = (RuntimeError, ValueError, KeyError, IndexError)
 
 
-def _run_one_game(_: int) -> tuple[list, int | None]:
-    """Run a single game. Returns (trajectory, winner). For ProcessPoolExecutor."""
-    _, trajectory, winner = run_game()
-    return trajectory, winner
+@dataclass(frozen=True)
+class GameJob:
+    game_id: int
+    seed: int
+    max_moves: int
+    keep_forced: bool
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--games", "-n", type=int, default=1000, help="Number of games to run")
-    ap.add_argument("--output", "-o", type=str, default="data/training.ndjson", help="Output file")
-    ap.add_argument("--max-moves", type=int, default=2000, help="Max moves per game (safety)")
-    ap.add_argument("--workers", "-j", type=int, default=None, help="Parallel workers (default: CPU count - 1)")
+@dataclass
+class GameOutcome:
+    game_id: int
+    winner: int | None
+    moves: int
+    capped: bool
+    arrays: SampleArrays
+
+
+@dataclass
+class RunStats:
+    completed: int = 0
+    errors: int = 0
+    finished: int = 0
+    capped: int = 0
+    total_moves: int = 0
+
+    def record(self, outcome: GameOutcome) -> None:
+        self.completed += 1
+        self.total_moves += outcome.moves
+        if outcome.winner is not None:
+            self.finished += 1
+        if outcome.capped:
+            self.capped += 1
+
+
+def play_one(job: GameJob) -> GameOutcome:
+    samples = GameSamples()
+
+    def record(state: GameState, legal: list[Move], expert: int, player: int) -> None:
+        if len(legal) > 1 or job.keep_forced:
+            samples.add(encode_state(state, player), encode_moves(legal, state, player), expert, player)
+
+    result = run_game(max_moves=job.max_moves, rng=random.Random(job.seed), on_step=record)
+    arrays = game_to_arrays(samples, result.winner, job.game_id)
+    return GameOutcome(job.game_id, result.winner, result.moves, result.capped, arrays)
+
+
+def _collect(future: Future[GameOutcome], stats: RunStats, writer: ShardWriter) -> None:
+    try:
+        outcome = future.result()
+    except WORKER_ERRORS:
+        stats.errors += 1
+        log.exception("game failed")
+        return
+    stats.record(outcome)
+    writer.add_game(outcome.arrays)
+
+
+def generate(args: argparse.Namespace, workers: int) -> RunStats:
+    stats = RunStats()
+    writer = ShardWriter(Path(args.output), args.games_per_shard, args.overwrite)
+    jobs = (GameJob(i, args.seed + i, args.max_moves, args.keep_forced) for i in range(args.games))
+    window = workers * IN_FLIGHT_PER_WORKER
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        pending: set[Future[GameOutcome]] = set()
+        for job in jobs:
+            pending.add(pool.submit(play_one, job))
+            if len(pending) < window:
+                continue
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                _collect(future, stats, writer)
+            if stats.completed and stats.completed % 100 == 0:
+                log.info("%d/%d games done", stats.completed, args.games)
+        for future in wait(pending).done:
+            _collect(future, stats, writer)
+    writer.flush()
+    log.info(
+        "wrote %d positions in %d shards to %s", writer.samples_written, writer.shards_written, args.output
+    )
+    return stats
+
+
+def report(stats: RunStats, requested: int) -> None:
+    done = max(stats.completed, 1)
+    log.info(
+        "games: %d requested, %d completed, %d errors | winner %.1f%% | move cap %.1f%% | avg moves %.1f",
+        requested,
+        stats.completed,
+        stats.errors,
+        100.0 * stats.finished / done,
+        100.0 * stats.capped / done,
+        stats.total_moves / done,
+    )
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--games", "-n", type=int, default=1000)
+    ap.add_argument("--output", "-o", default="data/training", help="output directory for shards")
+    ap.add_argument("--max-moves", type=int, default=DEFAULT_MAX_MOVES, help="move cap per game")
+    ap.add_argument("--workers", "-j", type=int, default=None, help="default: CPU count - 1")
+    ap.add_argument("--games-per-shard", type=int, default=200)
+    ap.add_argument("--seed", type=int, default=0, help="game i uses seed + i")
+    ap.add_argument("--keep-forced", action="store_true", help="also store single-move positions")
+    ap.add_argument("--overwrite", action="store_true", help="delete shards already in --output first")
     args = ap.parse_args()
-
-    workers = args.workers or max(1, (os.cpu_count() or 4) - 1)
-    out_path = Path(args.output)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-
-    total_samples = 0
-    games_done = 0
-    errors = 0
-
-    with open(out_path, "w") as f:
-        with ProcessPoolExecutor(max_workers=workers) as executor:
-            futures = {executor.submit(_run_one_game, i): i for i in range(args.games)}
-            for future in as_completed(futures):
-                try:
-                    trajectory, _ = future.result()
-                    for state, legal_moves, expert_idx, outcome in trajectory:
-                        state_vec = encode_state(state)
-                        mask = legal_mask(legal_moves)
-                        if expert_idx >= 256:
-                            expert_idx = 0
-                        obj = {
-                            "state": state_vec.tolist(),
-                            "legal_mask": mask.tolist()[:256],
-                            "expert_idx": min(expert_idx, 255),
-                            "outcome": outcome,
-                        }
-                        f.write(json.dumps(obj) + "\n")
-                        total_samples += 1
-                    games_done += 1
-                    if games_done % 100 == 0:
-                        print(f"Game {games_done}/{args.games} ...", file=sys.stderr)
-                except Exception as e:
-                    errors += 1
-                    print(f"Game error: {e}", file=sys.stderr)
-
-    print(f"Wrote {total_samples} samples from {games_done} games ({errors} errors) to {out_path}", file=sys.stderr)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    workers = args.workers or max(1, (os.cpu_count() or 2) - 1)
+    try:
+        stats = generate(args, workers)
+    except FileExistsError as err:
+        log.error("%s; pass --overwrite to replace them or choose another --output", err)
+        return 2
+    report(stats, args.games)
+    if stats.completed == 0:
+        log.error("every game failed")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

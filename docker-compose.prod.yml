@@ -1,37 +1,86 @@
-# Production deployment
-# Usage: docker compose -f docker-compose.prod.yml up -d
+# Production deployment (single host, behind an HTTPS reverse proxy).
+# Usage: docker compose -f docker-compose.prod.yml up -d --build
+# Requires a .env next to this file (see .env.example and DEPLOY.md).
+# Memory limits fit a 2 GB host; raise them with the *_MEM_LIMIT variables.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   mongodb:
     image: mongo:7
     restart: always
+    # Only reachable from the host itself; use an SSH tunnel for remote access.
     ports:
-      - "127.0.0.1:27017:27017"  # localhost only; use SSH tunnel for remote access
+      - "127.0.0.1:27017:27017"
+    environment:
+      # Auth is enabled only when both are non-empty, and only on first init
+      # of an empty mongo_data volume.
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-}
     volumes:
       - mongo_data:/data/db
+    mem_limit: ${MONGO_MEM_LIMIT:-512m}
+    logging: *default-logging
+    healthcheck:
+      # ping does not require authentication.
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
 
   ai-service:
     build: ./ai-service
+    image: ${TONJ_AI_IMAGE:-tonj-ai:latest}
     restart: always
+    environment:
+      AI_PROFILES_DIR: /app/ai_profiles
     volumes:
-      - ./ai-service/models:/app/models
+      - ./ai-service/models:/app/models:ro
+      - ./assets/ai_profiles:/app/ai_profiles:ro
+    mem_limit: ${AI_MEM_LIMIT:-768m}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3003/healthz', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
 
   app:
     build:
       context: .
       dockerfile: Dockerfile
+      target: runtime
+    image: ${TONJ_APP_IMAGE:-tonj-app:latest}
     restart: always
+    # MONGO_URI, COOKIE_SECRET, COOKIE_SECURE, BASE_URL etc. come from .env.
     env_file:
-      - .env
+      - path: .env
+        required: true
     environment:
-      - BIND_ADDR=0.0.0.0:3000
-      - MONGO_URI=mongodb://mongodb:27017
-      - AI_SERVICE_URL=http://ai-service:3003
+      BIND_ADDR: 0.0.0.0:3000
+      AI_SERVICE_URL: http://ai-service:3003
+      AI_PROFILES_DIR: /app/assets/ai_profiles
     ports:
-      - "3000:3000"
+      - "${APP_BIND_PORT:-127.0.0.1:3000}:3000"
+    mem_limit: ${APP_MEM_LIMIT:-256m}
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     depends_on:
-      - mongodb
-      - ai-service
+      mongodb:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
 
 volumes:
   mongo_data:

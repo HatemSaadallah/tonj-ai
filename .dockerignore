@@ -1,0 +1,20 @@
+# Build context for the root Dockerfile (backend + frontend).
+# ai-service/ is built with its own context and uses ai-service/.dockerignore.
+
+.git
+.github
+target/
+node_modules/
+frontend/node_modules/
+frontend/dist/
+ai-service/data/
+ai-service/__pycache__/
+
+# Secrets never enter an image
+*.pem
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store

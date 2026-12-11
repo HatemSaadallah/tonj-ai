@@ -21,8 +21,39 @@ function setupUnlock(): void {
 }
 setupUnlock();
 
+const MUTE_STORAGE_KEY = 'tonj_muted';
+
+function readStoredMute(): boolean {
+  try {
+    return localStorage.getItem(MUTE_STORAGE_KEY) === '1';
+  } catch {
+    // Storage can be blocked (private mode, sandboxed iframes); default to sound on.
+    return false;
+  }
+}
+
+let muted = readStoredMute();
+
+export function isMuted(): boolean {
+  return muted;
+}
+
+/** Mute or unmute all sound effects; the choice is remembered across visits. */
+export function setMuted(value: boolean): void {
+  muted = value;
+  try {
+    if (value) {
+      localStorage.setItem(MUTE_STORAGE_KEY, '1');
+    } else {
+      localStorage.removeItem(MUTE_STORAGE_KEY);
+    }
+  } catch {
+    // Storage blocked: the setting still applies for this page view.
+  }
+}
+
 function getCtx(): AudioContext | null {
-  if (!ctx) return null;
+  if (muted || !ctx) return null;
   if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   return ctx;
 }

@@ -1,412 +1,585 @@
 """
-Tonj game engine - Python port for training/simulation.
-Works with JSON-serializable dicts matching the Rust GameState/Move format.
+Tonj game engine: Python port of `src/domain/rules.rs` for simulation and search.
+
+State is the Rust `GameState` JSON (plain dicts); moves use Rust's Serde format
+(see `moves.py`). Cards are never mutated in place, so states can share card dicts.
 """
+
 from __future__ import annotations
 
-import copy
 import random
-from typing import Any, Optional
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+from moves import (
+    DRAW_FROM_HAND,
+    FLIP_WASTE_INTO_HAND,
+    FOUNDATION_COUNT,
+    HOUSE_COUNT,
+    RANK_NAMES,
+    RANK_VAL,
+    SUITS,
+    TARGET_FIELD,
+    Card,
+    GameState,
+    Move,
+    MoveKind,
+    ParsedMove,
+    SourceKind,
+    TargetKind,
+    is_black,
+    make_discard,
+    make_play,
+    parse_move,
+)
+
+IN_PROGRESS = "InProgress"
+FINISHED = "Finished"
+DEFAULT_RESERVE_SIZE = 13
+DEFAULT_MAX_MOVES = 2000
+TOTAL_CARDS = 104
+# Seeing the same full position twice in one turn means the turn is looping.
+LOOP_REPEAT_LIMIT = 2
+
+# (source kind, house index or -1)
+CardSource = tuple[SourceKind, int]
+Policy = Callable[[list[Move], GameState, int, set[str]], int | None]
+StepCallback = Callable[[GameState, list[Move], int, int], None]
 
 
-# Rank order: Ace=1, Two=2, ..., King=13
-RANK_VAL = {"Ace": 1, "Two": 2, "Three": 3, "Four": 4, "Five": 5, "Six": 6,
-            "Seven": 7, "Eight": 8, "Nine": 9, "Ten": 10, "Jack": 11, "Queen": 12, "King": 13}
-RANK_NAMES = list(RANK_VAL.keys())
-SUITS = ["Clubs", "Diamonds", "Hearts", "Spades"]
-BLACK = {"Clubs", "Spades"}
-RED = {"Diamonds", "Hearts"}
+def by_seat(seats: list[Policy]) -> Policy:
+    """One policy that hands each decision to the policy seated at `player`."""
+
+    def policy(legal: list[Move], state: GameState, player: int, recent: set[str]) -> int | None:
+        return seats[player](legal, state, player, recent)
+
+    return policy
 
 
-def card_color(suit: str) -> str:
-    return "Black" if suit in BLACK else "Red"
+def standard_deck(deck_id: int) -> list[Card]:
+    return [{"suit": s, "rank": r, "deck_id": deck_id} for s in SUITS for r in RANK_NAMES]
 
 
-def rank_adjacent(r1: str, r2: str) -> bool:
-    return abs(RANK_VAL.get(r1, 0) - RANK_VAL.get(r2, 0)) == 1
-
-
-def standard_deck(deck_id: int) -> list[dict]:
-    cards = []
-    for suit in SUITS:
-        for rank in RANK_NAMES:
-            cards.append({"suit": suit, "rank": rank, "deck_id": deck_id})
-    return cards
-
-
-def deal_player(deck: list[dict], reserve_size: int) -> tuple[list, list, list]:
-    """deck is 52 cards (one deck). Returns (reserve, houses[4], hand)."""
+def deal_player(deck: list[Card], reserve_size: int) -> tuple[list[Card], list[Card], list[Card]]:
+    """Split one shuffled 52-card deck into (reserve, 4 house cards, hand)."""
     reserve = deck[:reserve_size]
     houses = deck[reserve_size : reserve_size + 4]
     hand = deck[reserve_size + 4 :]
     return reserve, houses, hand
 
 
-def who_starts(reserve_a: list, reserve_b: list) -> int:
-    def rank_first(r: str) -> int:
-        v = RANK_VAL.get(r, 0)
-        return 1 if r == "Ace" else (v + 1 if v > 0 else 0)
+def _first_player_rank(card: Card) -> int:
+    rank = RANK_VAL[card["rank"]]
+    return 1 if rank == 1 else rank + 1
 
-    top_a = rank_first(reserve_a[-1]["rank"]) if reserve_a else 0
-    top_b = rank_first(reserve_b[-1]["rank"]) if reserve_b else 0
+
+def who_starts(reserve_a: list[Card], reserve_b: list[Card]) -> int:
+    top_a = _first_player_rank(reserve_a[-1]) if reserve_a else 0
+    top_b = _first_player_rank(reserve_b[-1]) if reserve_b else 0
     return 0 if top_a <= top_b else 1
 
 
-def card_eq(a: dict, b: dict) -> bool:
-    return a.get("suit") == b.get("suit") and a.get("rank") == b.get("rank") and a.get("deck_id") == b.get("deck_id")
-
-
-def new_game(reserve_size: int = 13) -> dict:
-    """Create a new game state (deep copy friendly)."""
-    deck0 = standard_deck(0)
-    deck1 = standard_deck(1)
-    random.shuffle(deck0)
-    random.shuffle(deck1)
-
-    reserve_a, houses_a, hand_a = deal_player(deck0, reserve_size)
-    reserve_b, houses_b, hand_b = deal_player(deck1, reserve_size)
-
-    houses = [
-        [houses_a[0]] if len(houses_a) > 0 else [],
-        [houses_a[1]] if len(houses_a) > 1 else [],
-        [houses_a[2]] if len(houses_a) > 2 else [],
-        [houses_a[3]] if len(houses_a) > 3 else [],
-        [houses_b[0]] if len(houses_b) > 0 else [],
-        [houses_b[1]] if len(houses_b) > 1 else [],
-        [houses_b[2]] if len(houses_b) > 2 else [],
-        [houses_b[3]] if len(houses_b) > 3 else [],
-    ]
-
-    first = who_starts(reserve_a, reserve_b)
-
+def _new_player(player_id: str, deck_id: int, reserve: list[Card], hand: list[Card]) -> dict:
     return {
-        "config": {"reserve_size": reserve_size},
-        "status": "InProgress",
-        "turn_player": first,
-        "players": [
-            {"id": "p0", "deck_id": 0, "reserve": reserve_a, "hand": hand_a, "staged_hand": None, "waste": []},
-            {"id": "p1", "deck_id": 1, "reserve": reserve_b, "hand": hand_b, "staged_hand": None, "waste": []},
-        ],
-        "houses": houses,
-        "foundations": [{"suit": None, "cards": []} for _ in range(8)],
-        "last_event": None,
+        "id": player_id,
+        "deck_id": deck_id,
+        "reserve": reserve,
+        "hand": hand,
+        "staged_hand": None,
+        "waste": [],
     }
 
 
-def _available_cards(state: dict, player: int) -> list[dict]:
-    me = state["players"][player]
-    if me.get("staged_hand"):
-        return [me["staged_hand"]]
-    cards = []
-    for house in state["houses"]:
-        if house:
-            cards.append(house[-1])
-    if me.get("reserve"):
-        cards.append(me["reserve"][-1])
-    return cards
+def new_game(reserve_size: int = DEFAULT_RESERVE_SIZE, rng: random.Random | None = None) -> GameState:
+    shuffler = rng or random.Random()
+    deck0 = standard_deck(0)
+    deck1 = standard_deck(1)
+    shuffler.shuffle(deck0)
+    shuffler.shuffle(deck1)
+    reserve_a, houses_a, hand_a = deal_player(deck0, reserve_size)
+    reserve_b, houses_b, hand_b = deal_player(deck1, reserve_size)
+    houses = [[card] for card in houses_a] + [[card] for card in houses_b]
+    return {
+        "config": {"reserve_size": reserve_size},
+        "status": IN_PROGRESS,
+        "turn_player": who_starts(reserve_a, reserve_b),
+        "players": [_new_player("p0", 0, reserve_a, hand_a), _new_player("p1", 1, reserve_b, hand_b)],
+        "houses": houses,
+        "foundations": [{"suit": None, "cards": []} for _ in range(FOUNDATION_COUNT)],
+        "last_event": None,
+        "winner": None,
+    }
 
 
-def _can_play_to_foundation(state: dict, card: dict, idx: int) -> bool:
-    f = state["foundations"][idx]
-    if not f.get("cards"):
+def clone_state(state: GameState) -> GameState:
+    """Copy every mutable pile; card dicts are shared because they are never mutated."""
+    players = [
+        {**p, "reserve": list(p["reserve"]), "hand": list(p["hand"]), "waste": list(p["waste"])}
+        for p in state["players"]
+    ]
+    return {
+        **state,
+        "players": players,
+        "houses": [list(h) for h in state["houses"]],
+        "foundations": [{"suit": f["suit"], "cards": list(f["cards"])} for f in state["foundations"]],
+    }
+
+
+def foundation_card_count(state: GameState) -> int:
+    return sum(len(f["cards"]) for f in state["foundations"])
+
+
+def count_cards(state: GameState) -> int:
+    total = sum(len(h) for h in state["houses"])
+    total += foundation_card_count(state)
+    for p in state["players"]:
+        total += len(p["reserve"]) + len(p["hand"]) + len(p["waste"])
+        total += 1 if p["staged_hand"] is not None else 0
+    return total
+
+
+# ---------------------------------------------------------------- placement rules
+
+
+def can_play_to_foundation(state: GameState, card: Card, index: int) -> bool:
+    cards = state["foundations"][index]["cards"]
+    if not cards:
         return card["rank"] == "Ace"
-    top = f["cards"][-1]
-    rv = RANK_VAL.get(card["rank"], 0)
-    tv = RANK_VAL.get(top["rank"], 0)
-    return top["suit"] == card["suit"] and tv + 1 == rv
+    top = cards[-1]
+    return top["suit"] == card["suit"] and RANK_VAL[top["rank"]] + 1 == RANK_VAL[card["rank"]]
 
 
-def _can_play_to_house(state: dict, card: dict, idx: int) -> bool:
-    house = state["houses"][idx]
+def can_play_to_house(state: GameState, card: Card, index: int) -> bool:
+    house = state["houses"][index]
     if not house:
         return True
     top = house[-1]
-    if card_color(top["suit"]) == card_color(card["suit"]):
+    if is_black(top["suit"]) == is_black(card["suit"]):
         return False
-    rv = RANK_VAL.get(card["rank"], 0)
-    tv = RANK_VAL.get(top["rank"], 0)
-    return tv == rv + 1
+    return RANK_VAL[top["rank"]] == RANK_VAL[card["rank"]] + 1
 
 
-def _can_load_opponent_reserve(state: dict, card: dict, opp: int) -> bool:
-    opp_reserve = state["players"][opp].get("reserve", [])
-    if not opp_reserve:
+def _loads_onto(pile: list[Card], card: Card) -> bool:
+    if not pile:
         return False
-    top = opp_reserve[-1]
-    return top["suit"] == card["suit"] and rank_adjacent(top["rank"], card["rank"])
+    top = pile[-1]
+    return top["suit"] == card["suit"] and abs(RANK_VAL[top["rank"]] - RANK_VAL[card["rank"]]) == 1
 
 
-def _can_load_opponent_waste(state: dict, card: dict, opp: int) -> bool:
-    opp_waste = state["players"][opp].get("waste", [])
-    if not opp_waste:
-        return False
-    top = opp_waste[-1]
-    return top["suit"] == card["suit"] and rank_adjacent(top["rank"], card["rank"])
+def can_load_opponent_reserve(state: GameState, card: Card, opp: int) -> bool:
+    return _loads_onto(state["players"][opp]["reserve"], card)
 
 
-def _card_has_any_play(state: dict, card: dict, player: int) -> bool:
-    for i in range(8):
-        if _can_play_to_foundation(state, card, i) or _can_play_to_house(state, card, i):
+def can_load_opponent_waste(state: GameState, card: Card, opp: int) -> bool:
+    return _loads_onto(state["players"][opp]["waste"], card)
+
+
+def card_could_go_to_foundation(state: GameState, card: Card) -> bool:
+    return any(can_play_to_foundation(state, card, i) for i in range(FOUNDATION_COUNT))
+
+
+def _house_move_allowed(state: GameState, card: Card, source: CardSource, target: int) -> bool:
+    source_kind, source_index = source
+    if source_kind is SourceKind.HOUSE:
+        if target == source_index:
+            return False
+        # Moving a lone house card onto an empty house only shuffles the board forever.
+        if len(state["houses"][source_index]) == 1 and not state["houses"][target]:
+            return False
+    return can_play_to_house(state, card, target)
+
+
+def card_has_any_play(state: GameState, card: Card, player: int) -> bool:
+    for i in range(HOUSE_COUNT):
+        if can_play_to_foundation(state, card, i) or can_play_to_house(state, card, i):
             return True
     opp = 1 - player
-    return _can_load_opponent_reserve(state, card, opp) or _can_load_opponent_waste(state, card, opp)
+    return can_load_opponent_reserve(state, card, opp) or can_load_opponent_waste(state, card, opp)
 
 
-def _can_flip_waste(state: dict, player: int) -> bool:
+def available_sources(state: GameState, player: int) -> list[tuple[Card, CardSource]]:
     me = state["players"][player]
-    if me.get("staged_hand"):
-        return False
-    if me.get("hand") or not me.get("waste"):
-        return False
-    reserve_top = me.get("reserve") and me["reserve"][-1]
-    if reserve_top and _card_has_any_play(state, reserve_top, player):
-        return False
-    return True
+    staged = me["staged_hand"]
+    # A drawn card is the only card the player may move until it is played or discarded.
+    if staged is not None:
+        return [(staged, (SourceKind.STAGED, -1))]
+    sources: list[tuple[Card, CardSource]] = [
+        (house[-1], (SourceKind.HOUSE, i)) for i, house in enumerate(state["houses"]) if house
+    ]
+    if me["reserve"]:
+        sources.append((me["reserve"][-1], (SourceKind.RESERVE, -1)))
+    return sources
 
 
-def _can_draw_from_hand(state: dict, player: int) -> bool:
+def locate_source(state: GameState, player: int, card: Card) -> CardSource | None:
     me = state["players"][player]
-    if me.get("staged_hand"):
-        return False
-    reserve_top = me.get("reserve") and me["reserve"][-1]
-    if reserve_top and _card_has_any_play(state, reserve_top, player):
-        return False
-    return bool(me.get("hand"))
-
-
-def _must_discard(state: dict, player: int) -> bool:
-    me = state["players"][player]
-    staged = me.get("staged_hand")
-    if not staged:
-        return False
-    return not _card_has_any_play(state, staged, player)
-
-
-def legal_moves(state: dict, player: int) -> list[dict]:
-    """Return list of legal moves (Rust JSON format)."""
-    if state.get("status") != "InProgress" or state.get("turn_player") != player:
-        return []
-    moves = []
-    me = state["players"][player]
-    for card in _available_cards(state, player):
-        for i in range(8):
-            if _can_play_to_foundation(state, card, i):
-                moves.append({"Play": {"card": dict(card), "target": {"Foundation": {"index": i}}}})
-        for i in range(8):
-            if _can_play_to_house(state, card, i):
-                moves.append({"Play": {"card": dict(card), "target": {"House": {"index": i}}}})
-        opp = 1 - player
-        if _can_load_opponent_reserve(state, card, opp):
-            moves.append({"Play": {"card": dict(card), "target": {"OpponentReserve": {"player": opp}}}})
-        if _can_load_opponent_waste(state, card, opp):
-            moves.append({"Play": {"card": dict(card), "target": {"OpponentWaste": {"player": opp}}}})
-    if _must_discard(state, player) and me.get("staged_hand"):
-        moves.append({"DiscardToWaste": {"card": dict(me["staged_hand"])}})
-    if _can_flip_waste(state, player) and not _must_discard(state, player):
-        moves.append({"FlipWasteIntoHand": None})
-    if _can_draw_from_hand(state, player) and not _must_discard(state, player):
-        moves.append({"DrawFromHand": None})
-    return moves
-
-
-def _has_foundation_play(state: dict, player: int) -> bool:
-    for card in _available_cards(state, player):
-        for i in range(8):
-            if _can_play_to_foundation(state, card, i):
-                return True
-    return False
-
-
-def _maybe_flip_waste(state: dict, player: int) -> None:
-    me = state["players"][player]
-    if not me.get("hand") and me.get("waste") and not me.get("staged_hand"):
-        me["hand"] = list(reversed(me["waste"]))
-        me["waste"] = []
-
-
-def _take_card(state: dict, player: int, card: dict) -> Optional[tuple[str, Optional[int]]]:
-    """Returns (source_type, house_index or None)."""
+    staged = me["staged_hand"]
+    if staged is not None:
+        return (SourceKind.STAGED, -1) if staged == card else None
     for i, house in enumerate(state["houses"]):
-        if house and card_eq(house[-1], card):
-            state["houses"][i].pop()
-            return ("house", i)
-    me = state["players"][player]
-    if me.get("reserve") and card_eq(me["reserve"][-1], card):
-        me["reserve"].pop()
-        return ("reserve", None)
-    if me.get("staged_hand") and card_eq(me["staged_hand"], card):
-        me["staged_hand"] = None
-        return ("staged", None)
+        if house and house[-1] == card:
+            return (SourceKind.HOUSE, i)
+    if me["reserve"] and me["reserve"][-1] == card:
+        return (SourceKind.RESERVE, -1)
     return None
 
 
-def _put_card_back(state: dict, player: int, card: dict, source: tuple[str, Optional[int]]) -> None:
-    src, house_idx = source
-    if src == "house" and house_idx is not None:
-        state["houses"][house_idx].append(card)
-    elif src == "reserve":
-        state["players"][player]["reserve"].append(card)
-    elif src == "staged":
-        state["players"][player]["staged_hand"] = card
+def reserve_blocks(state: GameState, player: int) -> bool:
+    """A playable reserve top must be played before drawing or flipping."""
+    reserve = state["players"][player]["reserve"]
+    return bool(reserve) and card_has_any_play(state, reserve[-1], player)
 
 
-def apply_move(state: dict, player: int, mv: Any) -> bool:
-    """Apply move in-place. Returns True if successful."""
-    if state.get("status") != "InProgress" or state.get("turn_player") != player:
+def must_discard(state: GameState, player: int) -> bool:
+    staged = state["players"][player]["staged_hand"]
+    return staged is not None and not card_has_any_play(state, staged, player)
+
+
+def can_flip_waste(state: GameState, player: int) -> bool:
+    me = state["players"][player]
+    if me["staged_hand"] is not None or me["hand"] or not me["waste"]:
         return False
+    return not reserve_blocks(state, player)
 
-    if mv == "FlipWasteIntoHand" or (isinstance(mv, dict) and "FlipWasteIntoHand" in mv):
-        me = state["players"][player]
-        if me.get("staged_hand") or me.get("hand") or not me.get("waste"):
-            return False
-        me["hand"] = list(reversed(me["waste"]))
+
+def can_draw_from_hand(state: GameState, player: int) -> bool:
+    me = state["players"][player]
+    if me["staged_hand"] is not None or not me["hand"]:
+        return False
+    return not reserve_blocks(state, player)
+
+
+def first_foundation_playable_card(state: GameState, player: int) -> Card | None:
+    for card, _ in available_sources(state, player):
+        if card_could_go_to_foundation(state, card):
+            return card
+    return None
+
+
+def has_foundation_play(state: GameState, player: int) -> bool:
+    return first_foundation_playable_card(state, player) is not None
+
+
+def _card_moves(state: GameState, player: int, card: Card, source: CardSource) -> list[Move]:
+    moves: list[Move] = []
+    for i in range(FOUNDATION_COUNT):
+        if can_play_to_foundation(state, card, i):
+            moves.append(make_play(card, TargetKind.FOUNDATION, i))
+    for i in range(HOUSE_COUNT):
+        if _house_move_allowed(state, card, source, i):
+            moves.append(make_play(card, TargetKind.HOUSE, i))
+    opp = 1 - player
+    if can_load_opponent_reserve(state, card, opp):
+        moves.append(make_play(card, TargetKind.OPPONENT_RESERVE, opp))
+    if can_load_opponent_waste(state, card, opp):
+        moves.append(make_play(card, TargetKind.OPPONENT_WASTE, opp))
+    return moves
+
+
+def has_legal_move(state: GameState, player: int) -> bool:
+    """Same answer as `bool(legal_moves(...))`, stopping at the first move found."""
+    if player not in (0, 1) or state["status"] != IN_PROGRESS or state["turn_player"] != player:
+        return False
+    sources = available_sources(state, player)
+    if any(_card_moves(state, player, card, source) for card, source in sources):
+        return True
+    if must_discard(state, player):
+        return True
+    return can_flip_waste(state, player) or can_draw_from_hand(state, player)
+
+
+def legal_moves(state: GameState, player: int) -> list[Move]:
+    """Legal moves in Rust order: card plays, then discard, flip, draw."""
+    if player not in (0, 1) or state["status"] != IN_PROGRESS or state["turn_player"] != player:
+        return []
+    moves: list[Move] = []
+    for card, source in available_sources(state, player):
+        moves.extend(_card_moves(state, player, card, source))
+    staged = state["players"][player]["staged_hand"]
+    if staged is not None and must_discard(state, player):
+        moves.append(make_discard(staged))
+        return moves
+    if can_flip_waste(state, player):
+        moves.append(FLIP_WASTE_INTO_HAND)
+    if can_draw_from_hand(state, player):
+        moves.append(DRAW_FROM_HAND)
+    return moves
+
+
+# ---------------------------------------------------------------- turn flow
+
+
+def _maybe_flip_waste(state: GameState, player: int) -> None:
+    me = state["players"][player]
+    if not me["hand"] and me["waste"] and me["staged_hand"] is None:
+        me["hand"] = me["waste"][::-1]
         me["waste"] = []
-        return True
-
-    if mv == "DrawFromHand" or (isinstance(mv, dict) and "DrawFromHand" in mv):
-        me = state["players"][player]
-        if me.get("staged_hand") or not me.get("hand"):
-            return False
-        triggers_tonj = _has_foundation_play(state, player)
-        card = me["hand"].pop()
-        me["staged_hand"] = card
-        if triggers_tonj:
-            state["turn_player"] = 1 - player
-            _maybe_flip_waste(state, 1 - player)
-        return True
-
-    if isinstance(mv, dict) and "DiscardToWaste" in mv:
-        card = mv["DiscardToWaste"]["card"]
-        me = state["players"][player]
-        if not me.get("staged_hand") or not card_eq(me["staged_hand"], card):
-            return False
-        triggers_tonj = _has_foundation_play(state, player)
-        me["staged_hand"] = None
-        me["waste"].append(card)
-        if triggers_tonj:
-            state["turn_player"] = 1 - player
-            _maybe_flip_waste(state, 1 - player)
-        else:
-            _end_turn(state)
-        return True
-
-    if isinstance(mv, dict) and "Play" in mv:
-        data = mv["Play"]
-        card = data["card"]
-        target = data["target"]
-        is_foundation = "Foundation" in target
-        triggers_tonj = not is_foundation and _has_foundation_play(state, player)
-
-        taken = _take_card(state, player, card)
-        if taken is None:
-            return False
-
-        if "Foundation" in target:
-            idx = target["Foundation"]["index"]
-            if not _can_play_to_foundation(state, card, idx):
-                _put_card_back(state, player, card, taken)
-                return False
-            f = state["foundations"][idx]
-            if not f["cards"]:
-                f["suit"] = card["suit"]
-            f["cards"].append(card)
-        elif "House" in target:
-            idx = target["House"]["index"]
-            if not _can_play_to_house(state, card, idx):
-                _put_card_back(state, player, card, taken)
-                return False
-            state["houses"][idx].append(card)
-        elif "OpponentReserve" in target:
-            opp = target["OpponentReserve"]["player"]
-            if not _can_load_opponent_reserve(state, card, opp):
-                _put_card_back(state, player, card, taken)
-                return False
-            state["players"][opp]["reserve"].append(card)
-        elif "OpponentWaste" in target:
-            opp = target["OpponentWaste"]["player"]
-            if not _can_load_opponent_waste(state, card, opp):
-                _put_card_back(state, player, card, taken)
-                return False
-            state["players"][opp]["waste"].append(card)
-        else:
-            _put_card_back(state, player, card, taken)
-            return False
-
-        _check_win(state)
-        if triggers_tonj:
-            state["turn_player"] = 1 - player
-            _maybe_flip_waste(state, 1 - player)
-        else:
-            _end_turn_or_continue(state, player)
-        return True
-
-    return False
 
 
-def _check_win(state: dict) -> None:
+def _end_turn(state: GameState) -> None:
+    state["turn_player"] = 1 - state["turn_player"]
+    _maybe_flip_waste(state, state["turn_player"])
+    last = state.get("last_event")
+    # Discarded / Tonj are the primary turn-ending events for the UI; keep them.
+    if not (isinstance(last, dict) and ("Discarded" in last or "Tonj" in last)):
+        state["last_event"] = {"TurnPassed": {"next_player": state["turn_player"]}}
+
+
+def force_end_turn(state: GameState) -> None:
+    """Pass the turn (Rust `force_end_turn`), used to break house-shuffle loops."""
+    if state["status"] == IN_PROGRESS:
+        _end_turn(state)
+
+
+def _steal_turn(state: GameState, offender: int, missed_card: Card | None) -> None:
+    thief = 1 - offender
+    state["turn_player"] = thief
+    _maybe_flip_waste(state, thief)
+    state["last_event"] = {"Tonj": {"player": thief, "missed_card": missed_card}}
+
+
+def _check_win(state: GameState) -> bool:
     for i, p in enumerate(state["players"]):
-        if not p.get("hand") and not p.get("reserve") and not p.get("waste") and not p.get("staged_hand"):
-            state["status"] = "Finished"
+        if not p["hand"] and not p["reserve"] and not p["waste"] and p["staged_hand"] is None:
+            state["status"] = FINISHED
+            state["winner"] = i
             state["last_event"] = {"GameEnd": {"winner": i}}
-            return
-
-
-def _has_play_move(state: dict, player: int) -> bool:
-    for m in legal_moves(state, player):
-        if isinstance(m, dict) and "Play" in m:
             return True
     return False
 
 
-def _end_turn_or_continue(state: dict, player: int) -> None:
-    if _has_play_move(state, player) or _can_draw_from_hand(state, player) or _can_flip_waste(state, player):
-        return
+def winner_of(state: GameState) -> int | None:
+    if state["status"] != FINISHED:
+        return None
+    return state.get("winner")
+
+
+# ---------------------------------------------------------------- apply
+
+
+def _apply_flip(state: GameState, player: int) -> bool:
+    if not can_flip_waste(state, player):
+        return False
     me = state["players"][player]
-    if not me.get("hand"):
+    me["hand"] = me["waste"][::-1]
+    me["waste"] = []
+    state["last_event"] = {"FlipWasteIntoHand": {"player": player}}
+    return True
+
+
+def _apply_draw(state: GameState, player: int) -> bool:
+    if not can_draw_from_hand(state, player):
+        return False
+    # Checked before popping: a Tonj'd draw leaves the card in hand, so no staged
+    # card is stranded on a player who no longer has the turn.
+    missed_card = first_foundation_playable_card(state, player)
+    if missed_card is not None:
+        _steal_turn(state, player, missed_card)
+        return True
+    me = state["players"][player]
+    me["staged_hand"] = me["hand"].pop()
+    state["last_event"] = {"DrawFromHand": {"player": player}}
+    return True
+
+
+def _apply_discard(state: GameState, player: int, card: Card) -> bool:
+    me = state["players"][player]
+    if me["staged_hand"] != card or not must_discard(state, player):
+        return False
+    # A discardable staged card has no play at all, so a discard can never be a Tonj.
+    me["staged_hand"] = None
+    me["waste"].append(card)
+    state["last_event"] = {"Discarded": {"player": player, "card": card}}
+    _end_turn(state)
+    return True
+
+
+def _target_accepts(state: GameState, player: int, move: ParsedMove, source: CardSource) -> bool:
+    card = move.card
+    value = move.target_value
+    assert card is not None
+    match move.target:
+        case TargetKind.FOUNDATION:
+            return 0 <= value < FOUNDATION_COUNT and can_play_to_foundation(state, card, value)
+        case TargetKind.HOUSE:
+            return 0 <= value < HOUSE_COUNT and _house_move_allowed(state, card, source, value)
+        case TargetKind.OPPONENT_RESERVE:
+            return value == 1 - player and can_load_opponent_reserve(state, card, value)
+        case TargetKind.OPPONENT_WASTE:
+            return value == 1 - player and can_load_opponent_waste(state, card, value)
+    return False
+
+
+def _remove_from_source(state: GameState, player: int, source: CardSource) -> None:
+    kind, index = source
+    me = state["players"][player]
+    if kind is SourceKind.HOUSE:
+        state["houses"][index].pop()
+    elif kind is SourceKind.RESERVE:
+        me["reserve"].pop()
+    else:
+        me["staged_hand"] = None
+
+
+def _place(state: GameState, card: Card, target: TargetKind, value: int) -> None:
+    if target is TargetKind.FOUNDATION:
+        foundation = state["foundations"][value]
+        if not foundation["cards"]:
+            foundation["suit"] = card["suit"]
+        foundation["cards"].append(card)
+    elif target is TargetKind.HOUSE:
+        state["houses"][value].append(card)
+    elif target is TargetKind.OPPONENT_RESERVE:
+        state["players"][value]["reserve"].append(card)
+    else:
+        state["players"][value]["waste"].append(card)
+
+
+def _apply_play(state: GameState, player: int, move: ParsedMove) -> bool:
+    card = move.card
+    target = move.target
+    if card is None or target is None:
+        return False
+    source = locate_source(state, player, card)
+    if source is None or not _target_accepts(state, player, move, source):
+        return False
+    # Tonj only when the played card itself could have gone to a foundation.
+    triggers_tonj = target is not TargetKind.FOUNDATION and card_could_go_to_foundation(state, card)
+    _remove_from_source(state, player, source)
+    _place(state, card, target, move.target_value)
+    target_body = {TARGET_FIELD[target]: move.target_value}
+    state["last_event"] = {
+        "CardPlayed": {"player": player, "card": card, "target": {target.value: target_body}}
+    }
+    # A finished game ends here: no Tonj and no turn change after the winning card.
+    if _check_win(state):
+        return True
+    if triggers_tonj:
+        _steal_turn(state, player, card)
+    elif not has_legal_move(state, player):
         _end_turn(state)
+    return True
 
 
-def _end_turn(state: dict) -> None:
-    state["turn_player"] = 1 - state["turn_player"]
-    _maybe_flip_waste(state, state["turn_player"])
+def apply_move(state: GameState, player: int, mv: object) -> bool:
+    """Apply `mv` in place. Returns False (state untouched) if the move is illegal."""
+    if player not in (0, 1) or state["status"] != IN_PROGRESS or state["turn_player"] != player:
+        return False
+    parsed = parse_move(mv)
+    if parsed is None:
+        return False
+    match parsed.kind:
+        case MoveKind.FLIP:
+            return _apply_flip(state, player)
+        case MoveKind.DRAW:
+            return _apply_draw(state, player)
+        case MoveKind.DISCARD:
+            assert parsed.card is not None
+            return _apply_discard(state, player, parsed.card)
+        case MoveKind.PLAY:
+            return _apply_play(state, player, parsed)
+    return False
 
 
-def run_game(reserve_size: int = 13, select_move_fn=None) -> tuple[dict, list[tuple[dict, list, int, float]], Optional[int]]:
+# ---------------------------------------------------------------- fingerprints & full games
+
+
+def _debug_card(card: Card, with_deck: bool) -> str:
+    if with_deck:
+        return f"({card['suit']}, {card['rank']}, {card['deck_id']})"
+    return f"({card['suit']}, {card['rank']})"
+
+
+def loop_fingerprint(state: GameState) -> str:
+    """Same string as Rust `GameState::loop_fingerprint` (house and foundation tops)."""
+    parts = [_debug_card(h[-1], True) if h else "E" for h in state["houses"]]
+    parts.extend(_debug_card(f["cards"][-1], False) if f["cards"] else "E" for f in state["foundations"])
+    return "".join(parts)
+
+
+def _position_key(state: GameState) -> str:
+    """Board fingerprint plus pile sizes: a repeat within a turn is a genuine cycle."""
+    piles = [
+        (len(p["reserve"]), len(p["hand"]), len(p["waste"]), p["staged_hand"] is not None)
+        for p in state["players"]
+    ]
+    return f"{loop_fingerprint(state)}|{piles}"
+
+
+@dataclass
+class TurnTracker:
+    """Positions seen during the current turn, reset whenever the turn changes hands."""
+
+    owner: int = -1
+    fingerprints: set[str] = field(default_factory=set)
+    positions: Counter[str] = field(default_factory=Counter)
+
+    def observe(self, state: GameState) -> bool:
+        """Record the position; True when it repeats one already seen this turn."""
+        if state["turn_player"] != self.owner:
+            self.owner = state["turn_player"]
+            self.fingerprints.clear()
+            self.positions.clear()
+        self.fingerprints.add(loop_fingerprint(state))
+        key = _position_key(state)
+        self.positions[key] += 1
+        return self.positions[key] >= LOOP_REPEAT_LIMIT
+
+
+@dataclass
+class GameResult:
+    final_state: GameState
+    winner: int | None
+    moves: int
+    capped: bool
+    forced_passes: int
+
+
+def run_game(
+    reserve_size: int = DEFAULT_RESERVE_SIZE,
+    select_move_fn: Policy | None = None,
+    max_moves: int = DEFAULT_MAX_MOVES,
+    rng: random.Random | None = None,
+    on_step: StepCallback | None = None,
+) -> GameResult:
     """
-    Run a full game. select_move_fn(state, legal_moves, player) -> move_index.
-    Returns (final_state, [(state, legal_moves, expert_idx, outcome)], winner).
+    Play one game. `select_move_fn(legal, state, player, recent_fingerprints)` returns an
+    index into `legal`; `on_step(state, legal, index, player)` sees each decision before it
+    is applied. A turn that revisits a position is force-ended, like the Rust match manager.
     """
-    from heuristic import select_move_index
-    policy = select_move_fn or select_move_index
+    if select_move_fn is None:
+        # Imported here because heuristic.py depends on this module.
+        from heuristic import select_move_index
 
-    state = new_game(reserve_size)
-    trajectory = []
-    max_turns = 2000
-    turn = 0
-    while state["status"] == "InProgress" and turn < max_turns:
-        turn += 1
+        select_move_fn = select_move_index
+    state = new_game(reserve_size, rng)
+    tracker = TurnTracker()
+    tracker.observe(state)
+    moves = 0
+    forced_passes = 0
+    idle_passes = 0
+    while state["status"] == IN_PROGRESS and moves < max_moves:
+        moves += 1
         player = state["turn_player"]
         legal = legal_moves(state, player)
         if not legal:
-            break
-        idx = policy(legal, state, player)
-        if idx is None:
-            idx = 0
-        mv = legal[idx]
-        trajectory.append((copy.deepcopy(state), [copy.deepcopy(m) for m in legal], idx, 0.0))
-        if not apply_move(state, player, mv):
-            break
-
-    winner = None
-    if state.get("last_event") and isinstance(state["last_event"], dict) and "GameEnd" in state["last_event"]:
-        winner = state["last_event"]["GameEnd"].get("winner")
-
-    outcome = 1.0 if winner == 0 else (-1.0 if winner == 1 else 0.0)
-    for i, t in enumerate(trajectory):
-        s, lm, ei, _ = t
-        # outcome from player 0's perspective
-        traj_player = s["turn_player"]
-        traj_outcome = outcome if traj_player == 0 else -outcome
-        trajectory[i] = (s, lm, ei, traj_outcome)
-
-    return state, trajectory, winner
+            idle_passes += 1
+            if idle_passes >= 2:
+                break
+            force_end_turn(state)
+            tracker.observe(state)
+            continue
+        idle_passes = 0
+        index = select_move_fn(legal, state, player, set(tracker.fingerprints))
+        chosen = 0 if index is None else index
+        if on_step is not None:
+            on_step(state, legal, chosen, player)
+        if not apply_move(state, player, legal[chosen]):
+            raise RuntimeError(f"engine rejected its own legal move {legal[chosen]!r}")
+        if state["status"] == IN_PROGRESS and tracker.observe(state):
+            forced_passes += 1
+            force_end_turn(state)
+            tracker.observe(state)
+    capped = state["status"] == IN_PROGRESS
+    return GameResult(state, winner_of(state), moves, capped, forced_passes)

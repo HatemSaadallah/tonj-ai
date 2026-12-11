@@ -1,28 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
-import { useMatchSocket } from '../useMatchSocket';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { GameBoard } from '../components/GameBoard';
-import { isGameState } from '../game-types';
-import type { Card as CardType } from '../game-types';
+import type { AnimateOnly } from '../components/game-board/types';
+import { domZoneForTarget } from '../components/game-board/moveHelpers';
+import { EventsLog } from '../components/match/EventsLog';
+import { GameEndModal } from '../components/match/GameEndModal';
+import { WaitingForOpponent } from '../components/match/WaitingForOpponent';
+import type { Card as CardType, GameEvent, ViewerGameState } from '../game-types';
 import { canFlipWaste } from '../legal-moves';
 import { moveFlipWasteIntoHand } from '../moves';
+import { isMuted, playGameOver, setMuted } from '../sounds';
+import { isDebugLoggingEnabled } from '../state-diff';
+import { useMatchSocket } from '../useMatchSocket';
 
-function eventToZone(lastEvent: Record<string, unknown>, player: number): string | null {
-  if (lastEvent.CardPlayed && typeof lastEvent.CardPlayed === 'object') {
-    const cp = lastEvent.CardPlayed as Record<string, unknown>;
-    const target = cp.target;
-    if (target && typeof target === 'object') {
-      const t = target as Record<string, { index?: number; player?: number }>;
-      if ('Foundation' in t) return `foundation:${t.Foundation?.index ?? 0}`;
-      if ('House' in t) return `house:${t.House?.index ?? 0}`;
-      if ('OpponentReserve' in t) return `opponentReserve:${t.OpponentReserve?.player ?? 0}`;
-      if ('OpponentWaste' in t) return `waste-${t.OpponentWaste?.player ?? 0}`;
-    }
+const TONJ_OVERLAY_MS = 1400;
+const ERROR_TOAST_MS = 6000;
+
+interface CardFlight {
+  player: number;
+  card: CardType;
+  zone: string;
+}
+
+/** Where a card in a server event flies to, if the event moved a visible card. */
+function flightForEvent(event: GameEvent): CardFlight | null {
+  if ('CardPlayed' in event) {
+    const { player, card, target } = event.CardPlayed;
+    return { player, card, zone: domZoneForTarget(target) };
   }
-  if (lastEvent.Discarded && typeof lastEvent.Discarded === 'object') {
-    const d = lastEvent.Discarded as Record<string, unknown>;
-    const p = typeof d.player === 'number' ? d.player : player;
-    return `waste-${p}`;
+  if ('Discarded' in event) {
+    const { player, card } = event.Discarded;
+    return { player, card, zone: `waste-${player}` };
   }
   return null;
 }
@@ -30,97 +38,79 @@ function eventToZone(lastEvent: Record<string, unknown>, player: number): string
 export function Match() {
   const { id } = useParams<{ id: string }>();
   const matchId = id || null;
-  const animationTriggerRef = useRef<((card: CardType, toZone: string) => void) | null>(null);
+  const navigate = useNavigate();
+  const animationTriggerRef = useRef<AnimateOnly | null>(null);
+
+  // Animate opponent/AI cards from where they were before the new state renders.
   const onBeforeStateUpdate = useCallback(
-    (_prev: unknown, next: unknown, guestIdVal: string | null) => {
-      const n = next as { last_event?: unknown; players?: { id: string }[] };
-      const le = n?.last_event;
-      if (!le || typeof le !== 'object') return;
-      const ev = le as Record<string, unknown>;
-      const myIndex = n.players?.findIndex((p: { id: string }) => p.id === guestIdVal) ?? 0;
-      if (myIndex < 0) return;
-      let player = 0;
-      let card: CardType | null = null;
-      if (ev.CardPlayed && typeof ev.CardPlayed === 'object') {
-        const cp = ev.CardPlayed as Record<string, unknown>;
-        player = (cp.player as number) ?? 0;
-        card = (cp.card as CardType) ?? null;
-      } else if (ev.Discarded && typeof ev.Discarded === 'object') {
-        const d = ev.Discarded as Record<string, unknown>;
-        player = (d.player as number) ?? 0;
-        card = (d.card as CardType) ?? null;
-      }
-      if (!card || player === myIndex) return;
-      const toZone = eventToZone(ev, player);
-      if (toZone) animationTriggerRef?.current?.(card, toZone);
+    (_prev: ViewerGameState | null, next: ViewerGameState, event: GameEvent | null) => {
+      if (!event) return;
+      const flight = flightForEvent(event);
+      if (!flight || flight.player === next.viewer_index) return;
+      animationTriggerRef.current?.(flight.card, flight.zone);
     },
     [],
   );
-  const { matchState, guestId, events, connected, tonjTrigger, send } = useMatchSocket(matchId, {
-    onBeforeStateUpdate,
-  });
-  const [showTonj, setShowTonj] = useState(false);
-  const eventsRef = useRef<HTMLPreElement>(null);
-  const prevEventsLen = useRef(0);
+  const { matchState, events, connected, tonjTrigger, lastError, clearError, sendMove, resign } = useMatchSocket(
+    matchId,
+    { onBeforeStateUpdate },
+  );
 
-  useEffect(() => {
-    if (events.length > prevEventsLen.current) {
-      const el = eventsRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
-    }
-    prevEventsLen.current = events.length;
-  }, [events]);
+  const myIndex = matchState?.viewer_index ?? 0;
+  const status = matchState?.status ?? null;
 
+  const [dismissedTonj, setDismissedTonj] = useState(0);
+  const showTonj = tonjTrigger > dismissedTonj;
   useEffect(() => {
-    if (tonjTrigger > 0) {
-      setShowTonj(true);
-      const t = setTimeout(() => setShowTonj(false), 1400);
-      return () => clearTimeout(t);
-    }
+    if (tonjTrigger === 0) return;
+    const timer = setTimeout(() => setDismissedTonj(tonjTrigger), TONJ_OVERLAY_MS);
+    return () => clearTimeout(timer);
   }, [tonjTrigger]);
 
-  const myIndex =
-    isGameState(matchState) && guestId
-      ? matchState.players.findIndex((p) => p.id === guestId)
-      : 0;
-  const validIndex = myIndex >= 0 ? myIndex : 0;
-
-  const [showGameEndModal, setShowGameEndModal] = useState(true);
-  const gameEndResult = (() => {
-    if (!isGameState(matchState) || matchState.status !== 'Finished') return null;
-    const le = matchState.last_event as Record<string, unknown> | null;
-    const ge = le?.GameEnd as { winner?: number } | undefined;
-    const winner = typeof ge?.winner === 'number' ? ge.winner : null;
-    if (winner == null) return null;
-    return { winner, iWon: winner === validIndex };
-  })();
-
   useEffect(() => {
-    if (!gameEndResult || !showGameEndModal) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowGameEndModal(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [gameEndResult, showGameEndModal]);
+    if (!lastError) return;
+    const timer = setTimeout(clearError, ERROR_TOAST_MS);
+    return () => clearTimeout(timer);
+  }, [lastError, clearError]);
 
-  const lastAutoFlipRef = useRef<string>('');
+  const [muted, setMutedState] = useState(isMuted);
+  const toggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    setMutedState(next);
+  };
 
+  const [confirmingResign, setConfirmingResign] = useState(false);
+  const confirmResign = () => {
+    resign();
+    setConfirmingResign(false);
+  };
+
+  const isFinished = status === 'Finished';
+  const [dismissedEndFor, setDismissedEndFor] = useState<string | null>(null);
+  const showEndModal = isFinished && dismissedEndFor !== matchId;
+  const closeEndModal = useCallback(() => setDismissedEndFor(matchId), [matchId]);
+
+  const gameOverPlayedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!isGameState(matchState) || !connected) return;
-    if (matchState.status !== 'InProgress') return;
-    if (matchState.turn_player !== validIndex) return;
-    if (!canFlipWaste(matchState, validIndex)) return;
-    const p = matchState.players[validIndex];
-    const key = `${matchState.turn_player}-${p?.hand?.length ?? 0}-${p?.waste?.length ?? 0}`;
+    if (!isFinished || !matchId || gameOverPlayedFor.current === matchId) return;
+    gameOverPlayedFor.current = matchId;
+    playGameOver();
+  }, [isFinished, matchId]);
+
+  // The rules require flipping the waste into an empty hand; do it for the player automatically.
+  const lastAutoFlipRef = useRef('');
+  useEffect(() => {
+    if (!matchState || !connected) return;
+    if (!canFlipWaste(matchState, myIndex)) return;
+    const me = matchState.players[myIndex];
+    const key = `${matchState.turn_player}-${me?.hand_count ?? 0}-${me?.waste_count ?? 0}`;
     if (lastAutoFlipRef.current === key) return;
     lastAutoFlipRef.current = key;
-    send('play_move', moveFlipWasteIntoHand());
-  }, [matchState, connected, validIndex, send]);
+    sendMove(moveFlipWasteIntoHand());
+  }, [matchState, connected, myIndex, sendMove]);
 
-  const handleMove = (payload: unknown) => {
-    send('play_move', payload);
-  };
+  const [showDebug] = useState(() => import.meta.env.DEV || isDebugLoggingEnabled());
 
   if (!matchId) {
     return (
@@ -132,61 +122,91 @@ export function Match() {
 
   return (
     <section className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
+          <Link to="/" className="text-sm text-sky-400 hover:underline">
+            ← Lobby
+          </Link>
           <h1 className="text-2xl font-bold">Match</h1>
-          <p className="text-sm text-slate-300">Match ID: {matchId}</p>
+          <p className="text-xs text-slate-400">Match ID: {matchId}</p>
         </div>
-        <div
-          className={`pill text-xs text-slate-300 ${connected ? 'glow pulse' : ''}`}
-        >
-          {connected ? 'Live' : 'Connecting...'}
-        </div>
-      </div>
-
-      <div
-        id="tonj-overlay"
-        className="tonj-overlay rounded-lg border border-amber-500 bg-amber-500/20 p-4 text-center text-2xl font-bold"
-        style={{ display: showTonj ? 'block' : 'none' }}
-      >
-        TONJ!
-      </div>
-
-      {gameEndResult && showGameEndModal && (
-        <div
-          className="game-end-modal-backdrop"
-          onClick={() => setShowGameEndModal(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="game-end-title"
-        >
-          <div
-            className={`game-end-modal ${gameEndResult.iWon ? 'game-end-win' : 'game-end-lose'}`}
-            onClick={(e) => e.stopPropagation()}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="pill text-xs text-slate-200"
+            onClick={toggleMute}
+            aria-pressed={muted}
+            title={muted ? 'Unmute sound effects' : 'Mute sound effects'}
           >
-            <h2 id="game-end-title" className="text-2xl font-bold mb-2">
-              {gameEndResult.iWon ? 'Congratulations!' : 'Hard luck!'}
-            </h2>
-            <p className="text-slate-300 mb-4">
-              {gameEndResult.iWon ? 'You won this round.' : "You didn't win this time."}
-            </p>
-            <button
-              type="button"
-              className="game-btn bg-sky-600 px-4 py-2 rounded-lg"
-              onClick={() => setShowGameEndModal(false)}
-            >
-              Close
-            </button>
+            {muted ? '🔇 Sound off' : '🔊 Sound on'}
+          </button>
+          {status === 'InProgress' &&
+            (confirmingResign ? (
+              <span className="flex items-center gap-2 text-xs">
+                <span className="text-slate-300">Resign this match?</span>
+                <button type="button" className="game-btn game-btn-resign px-3 py-1" onClick={confirmResign}>
+                  Yes, resign
+                </button>
+                <button
+                  type="button"
+                  className="game-btn bg-slate-700 px-3 py-1"
+                  onClick={() => setConfirmingResign(false)}
+                >
+                  Cancel
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="game-btn game-btn-resign px-3 py-1 text-xs"
+                onClick={() => setConfirmingResign(true)}
+                disabled={!connected}
+              >
+                Resign
+              </button>
+            ))}
+          <div className={`pill text-xs text-slate-300 ${connected ? 'glow pulse' : ''}`}>
+            {connected ? 'Live' : 'Connecting...'}
           </div>
+        </div>
+      </div>
+
+      {lastError && (
+        <div className="error-toast rounded-lg bg-rose-600/20 border border-rose-500 p-3 text-rose-200 text-sm" role="alert">
+          <span>{lastError}</span>
+          <button type="button" className="error-toast-close" onClick={clearError} aria-label="Dismiss error">
+            ×
+          </button>
         </div>
       )}
 
-      {isGameState(matchState) ? (
+      {showTonj && (
+        <div
+          className="tonj-overlay rounded-lg border border-amber-500 bg-amber-500/20 p-4 text-center text-2xl font-bold"
+          role="status"
+        >
+          TONJ!
+        </div>
+      )}
+
+      {showEndModal && matchState && (
+        <GameEndModal
+          winner={matchState.winner}
+          myIndex={myIndex}
+          lastEvent={matchState.last_event}
+          onClose={closeEndModal}
+          onBackToLobby={() => navigate('/')}
+        />
+      )}
+
+      {matchState?.status === 'WaitingForPlayers' ? (
+        <WaitingForOpponent inviteCode={matchState.invite_code} />
+      ) : matchState ? (
         <GameBoard
           state={matchState}
-          myIndex={validIndex}
+          myIndex={myIndex}
           connected={connected}
-          onMove={handleMove}
+          onMove={sendMove}
           animationTriggerRef={animationTriggerRef}
         />
       ) : (
@@ -195,26 +215,15 @@ export function Match() {
         </div>
       )}
 
-      <details className="rounded-lg panel p-4">
-        <summary className="text-sm text-slate-400 cursor-pointer">Events log</summary>
-        <label className="flex items-center gap-2 mt-2 text-xs text-slate-400 cursor-pointer">
-          <input
-            type="checkbox"
-            defaultChecked={typeof sessionStorage !== 'undefined' && sessionStorage.getItem('tonj_log_state') === '1'}
-            onChange={(e) => {
-              if (e.target.checked) sessionStorage.setItem('tonj_log_state', '1');
-              else sessionStorage.removeItem('tonj_log_state');
-            }}
-          />
-          Debug state (logs card movements & reverts to console)
-        </label>
-        <pre
-          ref={eventsRef}
-          className="text-xs text-slate-300 mt-2 overflow-auto max-h-32"
-        >
-          {events.join('\n') || '(no events yet)'}
-        </pre>
-      </details>
+      {isFinished && !showEndModal && (
+        <div className="flex justify-center">
+          <button type="button" className="game-btn bg-emerald-600 px-4 py-2" onClick={() => navigate('/')}>
+            Back to Lobby
+          </button>
+        </div>
+      )}
+
+      {showDebug && <EventsLog events={events} />}
     </section>
   );
 }
